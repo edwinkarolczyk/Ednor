@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Dict, List, Optional
 
 from core.cutting_models import CutItem
+from core.cutting_nc_preview import render_nc_preview
 from core.cutting_optimizer import optimize_cutting
 from core.cutting_reports import generate_cutting_report_html
 from core.cutting_storage import (
@@ -1397,6 +1398,36 @@ class CuttingFrame(ttk.Frame):
 
         messagebox.showinfo("Karta operatora", f"Zapisano:\n{path}")
 
+    def _export_nc_preview(self) -> None:
+        result = self._last_result_dict or {}
+        groups = [
+            (self._display_material(bar.get("material_id", "")), bar.get("source"),
+             bar.get("bar_length_mm"), bar.get("cuts") or [])
+            for bar in (result.get("bars_used") or [])
+        ]
+        try:
+            html = render_nc_preview(
+                result.get("job_id") or self.var_job.get(), groups,
+                missing_count=len(result.get("missing") or []),
+            )
+        except ValueError as exc:
+            messagebox.showwarning("Podgląd Android / Pi", str(exc))
+            return
+        path = filedialog.asksaveasfilename(
+            title="Zapisz podgląd na Android / Raspberry Pi",
+            initialfile="ednor-operator.html",
+            defaultextension=".html", filetypes=[("HTML", "*.html")],
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(html)
+        except OSError as exc:
+            messagebox.showerror("Podgląd Android / Pi", str(exc))
+            return
+        messagebox.showinfo("Podgląd Android / Pi", f"Zapisano:\n{path}")
+
     def _build_cut_list(self, parent) -> None:
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(2, weight=1)
@@ -1615,6 +1646,11 @@ class CuttingFrame(ttk.Frame):
             command=self._export_operator_card_html,
             style="Cut.TButton",
         ).grid(row=0, column=1, sticky="e", padx=(6, 0))
+
+        ttk.Button(
+            operator_header, text="Podgląd na Android / Pi",
+            command=self._export_nc_preview, style="Cut.TButton",
+        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
         card_box = ttk.Frame(operator_box, style="Cut.TFrame")
         card_box.grid(row=1, column=0, sticky="nsew", padx=10, pady=10)

@@ -23,7 +23,7 @@ from core.ednor_paths import (
     cutting_stock_moves_file,
     transports_file,
     ensure_data_tree,
-    ednor_data_dir,
+    data_root,
 )
 
 DEFAULT_STOCK = {
@@ -86,7 +86,7 @@ def log_diagnostic(message: str, exc: BaseException | None = None) -> None:
     """
 
     try:
-        logs_dir = ednor_data_dir() / "logs"
+        logs_dir = data_root() / "logs"
         logs_dir.mkdir(parents=True, exist_ok=True)
         with open(logs_dir / "ednor.log", "a", encoding="utf-8") as handle:
             handle.write(f"[{_now_iso()}] {message}\n")
@@ -631,49 +631,49 @@ def add_remnant(
 
 
 
-def _validate_acceptance_available_stock(result: Dict[str, Any], stock: Dict[str, Any]) -> None:
-    """Sprawdza na sucho, czy cała kalkulacja da się zaakceptować.
-
-    Ta funkcja nie zapisuje JSON, nie loguje ruchów i nie zmienia qty.
-    """
-
-    errors: List[str] = []
-    simulated_qty: Dict[str, int] = {}
-
-    for row in stock.get("bars", []) or []:
+def _pick_fifo_row(bucket_rows: List[Dict[str, Any]], material_id: str, length: float) -> tuple[int, Dict[str, Any]] | tuple[None, None]:
+    candidates: List[tuple[int, Dict[str, Any]]] = []
+    for idx, row in enumerate(bucket_rows):
         if not isinstance(row, dict):
             continue
-        rid = str(row.get("id", "")).strip()
-        if not rid:
-            continue
-        simulated_qty[rid] = int(row.get("qty", 0) or 0)
+        row_mid = str(row.get("material_id", "")).strip()
+        row_len = float(row.get("length_mm", row.get("dlugosc_mm", 0)) or 0)
+        row_qty = int(row.get("qty", row.get("ilosc", 0)) or 0)
+        if row_mid == material_id and abs(row_len - length) < 0.001 and row_qty > 0:
+            candidates.append((idx, row))
+    if not candidates:
+        return None, None
+    candidates.sort(key=lambda item: (_stock_row_sort_key(item[1]), item[0]))
+    return candidates[0]
 
+def _acceptance_bucket(source: str) -> str:
+    return "offs" if source in ("offcut", "offs", "odpad") else "bars"
+
+
+def _validate_acceptance_available_stock(result: Dict[str, Any], stock: Dict[str, Any]) -> None:
+    """Symuluj rozchód z tym samym FIFO i tolerancją, bez zmian magazynu."""
+    simulated = {
+        bucket: [dict(row) for row in (stock.get(bucket) or []) if isinstance(row, dict)]
+        for bucket in ("bars", "offs")
+    }
+    errors: List[str] = []
     for bar_index, used_bar in enumerate(result.get("bars_used", []) or [], start=1):
         if not isinstance(used_bar, dict):
             continue
-        source = str(used_bar.get("source", "stock") or "stock")
-        if source != "stock":
-            continue
-
+        source = str(used_bar.get("source", "stock") or "stock").strip()
         material_id = str(used_bar.get("material_id", "")).strip()
-        bar_length_mm = float(used_bar.get("bar_length_mm", 0) or 0)
-        if not material_id or bar_length_mm <= 0:
+        length = float(used_bar.get("bar_length_mm", 0) or 0)
+        if not material_id or length <= 0:
             errors.append(f"sztanga {bar_index}: brak material_id albo długości")
             continue
-
-        candidates = _stock_candidates(material_id, stock)
-        chosen_id = None
-        for row in candidates:
-            rid = str(row.get("id", "")).strip()
-            if float(row.get("length_mm", 0) or 0) + 0.001 >= bar_length_mm and simulated_qty.get(rid, 0) > 0:
-                chosen_id = rid
-                simulated_qty[rid] -= 1
-                break
-        if not chosen_id:
-            errors.append(f"brak stanu: {material_id} / {bar_length_mm:g} mm")
-
+        _, row = _pick_fifo_row(simulated[_acceptance_bucket(source)], material_id, length)
+        if row is None:
+            errors.append(f"brak stanu: {material_id} / {length:g} mm")
+            continue
+        row["qty"] = int(row.get("qty", row.get("ilosc", 0)) or 0) - 1
     if errors:
         raise ValueError("Nie można zaakceptować kalkulacji:\n" + "\n".join(errors))
+
 
 def accept_cutting_calculation(job_id: str, result: Dict[str, Any]) -> str:
     """Akceptuje kalkulację: zmniejsza stan sztang w magazynie.
@@ -711,21 +711,6 @@ def accept_cutting_calculation(job_id: str, result: Dict[str, Any]) -> str:
     total_cost_net = 0.0
     total_cost_gross = 0.0
 
-    def _pick_fifo_row(bucket_rows: List[Dict[str, Any]], material_id: str, length: float) -> tuple[int, Dict[str, Any]] | tuple[None, None]:
-        candidates: List[tuple[int, Dict[str, Any]]] = []
-        for idx, row in enumerate(bucket_rows):
-            if not isinstance(row, dict):
-                continue
-            row_mid = str(row.get("material_id", "")).strip()
-            row_len = float(row.get("length_mm", row.get("dlugosc_mm", 0)) or 0)
-            row_qty = int(row.get("qty", row.get("ilosc", 0)) or 0)
-            if row_mid == material_id and abs(row_len - length) < 0.001 and row_qty > 0:
-                candidates.append((idx, row))
-        if not candidates:
-            return None, None
-        candidates.sort(key=lambda item: (_stock_row_sort_key(item[1]), item[0]))
-        return candidates[0]
-
     def _one_piece_value(row: Dict[str, Any], length_mm: float) -> Dict[str, float]:
         one = dict(row)
         one["length_mm"] = length_mm
@@ -742,7 +727,7 @@ def accept_cutting_calculation(job_id: str, result: Dict[str, Any]) -> str:
         if not material_id or length <= 0:
             continue
 
-        bucket_name = "offs" if source in ("offcut", "offs", "odpad") else "bars"
+        bucket_name = _acceptance_bucket(source)
         bucket = offs if bucket_name == "offs" else bars
         idx, row = _pick_fifo_row(bucket, material_id, length)
 
