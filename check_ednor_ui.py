@@ -58,6 +58,33 @@ def main():
                 frame._choose_result_pane(i)
                 root.update()
                 assert_visible(widget, root)
+            frame._choose_result_pane(1)
+            root.update()
+            cuts = [{"length_mm": 1500, "angle_left": -60, "angle_right": -60} for _ in range(3)]
+            bars = [{"material_id": "profil_40x30x2", "bar_length_mm": 6000, "used_mm": 4505,
+                     "waste_mm": 1495, "cuts": cuts} for _ in range(2)]
+            frame._draw_preview({"bars_used": bars, "saw_kerf_mm": 2.5})
+            map_canvas = frame.canvas
+            angle_items = map_canvas.find_withtag("map_angle")
+            assert len(angle_items) == 6 and all(map_canvas.itemcget(i, "text") == "L/P −60°" for i in angle_items)
+            text_items = [i for tag in ("bar_label", "bar_usage", "map_length", "map_angle", "map_waste")
+                          for i in map_canvas.find_withtag(tag) if map_canvas.type(i) == "text"]
+            boxes = [map_canvas.bbox(i) for i in text_items]
+            for i, (x0, y0, x1, y1) in enumerate(boxes):
+                assert 0 <= x0 < x1 <= map_canvas.winfo_width()
+                assert all(not (x0 < bx1 and x1 > bx0 and y0 < by1 and y1 > by0)
+                           for bx0, by0, bx1, by1 in boxes[i+1:])
+            cuts[1] = {"length_mm": 1500, "angle_left": -50, "angle_right": -60}
+            cuts[2] = {"length_mm": 100, "angle_left": -45, "angle_right": 0}
+            frame._draw_preview({"bars_used": bars, "saw_kerf_mm": 2.5})
+            assert "L −50° · P −60°" in [map_canvas.itemcget(i, "text") for i in map_canvas.find_withtag("map_angle")]
+            tiny, = map_canvas.find_withtag("map_1_3")
+            x0, y0, x1, y1 = map_canvas.coords(tiny)
+            map_canvas.event_generate("<Motion>", x=int((x0+x1)/2), y=int((y0+y1)/2))
+            root.update()
+            map_canvas.event_generate("<Button-1>", x=int((x0+x1)/2), y=int((y0+y1)/2))
+            root.update()
+            assert "100 mm · L −45° · P 0°" in frame.var_map_detail.get()
             frame._choose_cutting_pane(0)
             root.update()
             assert frame.tree_cuts.selection() == (iid,)

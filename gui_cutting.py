@@ -10,6 +10,7 @@ import csv
 from math import isfinite, radians, tan
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter.font import Font
 from typing import Any, Dict, List, Optional
 
 from core.cutting_models import CutItem
@@ -1832,7 +1833,17 @@ class CuttingFrame(ttk.Frame):
             highlightthickness=1,
             highlightbackground=GRID,
         )
-        self.canvas.grid(row=1, column=0, sticky="nsew", padx=10, pady=10)
+        self.canvas.grid(row=1, column=0, sticky="nsew", padx=(10, 0), pady=(8, 3))
+        map_scroll = ttk.Scrollbar(preview_box, orient="vertical", command=self.canvas.yview)
+        map_scroll.grid(row=1, column=1, sticky="ns", padx=(4, 8), pady=(8, 3))
+        self.canvas.configure(yscrollcommand=map_scroll.set)
+        self.canvas.bind("<Configure>", self._on_window_resize, add="+")
+        self.var_map_detail = tk.StringVar(value="Kliknij detal, żeby zobaczyć jego długość i oba kąty.")
+        detail = ttk.Label(preview_box, textvariable=self.var_map_detail, style="Cut.Muted.TLabel",
+                           justify="left")
+        detail.grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 5))
+        detail.bind("<Configure>", lambda event: detail.configure(wraplength=max(80, event.width - 6)))
+        self._map_font = Font(root=self.canvas, family="Segoe UI", size=9, weight="bold")
 
         self.txt_summary = tk.Text(
             result_pane,
@@ -2340,6 +2351,7 @@ class CuttingFrame(ttk.Frame):
                 tags=(_usage_tag(usage_val),),
             )
 
+        self.var_map_detail.set("Kliknij detal, żeby zobaczyć jego długość i oba kąty.")
         self._draw_preview(data)
         self._render_operator_card(data)
         self._render_summary(data)
@@ -2403,141 +2415,93 @@ class CuttingFrame(ttk.Frame):
         self.txt_summary.configure(state="disabled")
 
     def _draw_preview(self, data: Dict[str, Any]) -> None:
-        self.canvas.delete("all")
-        bars = data.get("bars_used", [])
-
-        width = max(800, self.canvas.winfo_width())
-        row_h = 72
-        left = 130
-        right = 30
-        top = 32
-        usable_w = max(300, width - left - right)
-
+        canvas = self.canvas
+        canvas.delete("all")
+        bars = data.get("bars_used") or []
+        width = max(60, canvas.winfo_width())
+        left, right = 12, 12
+        usable_w = width - left - right
+        row_h = 83
+        needed_height = 10 + max(1, len(bars)) * row_h
+        canvas.configure(scrollregion=(0, 0, width, needed_height))
         if not bars:
-            self.canvas.create_text(
-                20,
-                20,
-                text="Brak wyniku. Kliknij OBLICZ.",
-                anchor="nw",
-                fill=MUTED,
-                font=("Segoe UI", 12),
-            )
+            canvas.create_text(12, 14, text="Brak wyniku. Kliknij OBLICZ.", anchor="nw", fill=MUTED)
             return
+        font = self._map_font
+        kerf = max(0.0, float(data.get("saw_kerf_mm", 0) or 0))
 
-        needed_height = top + len(bars) * row_h + 40
-        self.canvas.configure(scrollregion=(0, 0, width, needed_height), height=min(360, needed_height))
+        def signed_angle(angle):
+            return "0°" if angle == 0 else f"{angle:+g}°".replace("-", "−")
 
-        for idx, bar in enumerate(bars, start=1):
-            y = top + (idx - 1) * row_h
+        def fitted(text, room):
+            if font.measure(text) <= room:
+                return text
+            if font.measure("…") > room:
+                return ""
+            while text and font.measure(text + "…") > room:
+                text = text[:-1]
+            return text + "…"
+
+        for idx, bar in enumerate(bars, 1):
             bar_len = float(bar.get("bar_length_mm", 0) or 0)
             if bar_len <= 0:
                 continue
-
-            x0 = left
-            x1 = left + usable_w
-            bar_y0 = y + 18
-            bar_y1 = y + 42
-
-            label = f'{idx}. {bar.get("material_id", "")} / {format_mm(bar_len)}'
-            self.canvas.create_text(10, y + 24, text=label, anchor="w", fill=TEXT, font=("Segoe UI", 9, "bold"))
-
-            self.canvas.create_rectangle(x0, bar_y0, x1, bar_y1, fill="#1A1A22", outline=GRID)
-
+            y = 11 + (idx - 1) * row_h
+            x0, x1 = left, width - right
+            bar_y0, bar_y1 = y + 23, y + 49
+            material = str(bar.get("material_id", ""))
+            title = f"Sztanga {idx} · {material} · {bar_len:g} mm"
+            usage = float(bar.get("used_mm", 0) or 0) / bar_len * 100
+            percent = f"{usage:.1f}%"
+            canvas.create_text(x0, y + 6, anchor="w", fill=TEXT, font=font,
+                               text=fitted(title, usable_w - font.measure(percent) - 12), tags="bar_label")
+            canvas.create_text(x1, y + 6, anchor="e", fill=GREEN if usage >= 80 else YELLOW,
+                               font=font, text=percent, tags="bar_usage")
+            canvas.create_rectangle(x0, bar_y0, x1, bar_y1, fill="#25252F", outline=GRID)
             cursor = x0
-            cuts = bar.get("cuts", [])
-            kerf = float(data.get("saw_kerf_mm", 0) or 0)
-
-            for cut_idx, cut in enumerate(cuts):
+            cuts = bar.get("cuts") or []
+            for part_no, cut in enumerate(cuts, 1):
                 length = float(cut.get("length_mm", 0) or 0)
-                seg_w = max(4, usable_w * length / bar_len)
-                seg_x0 = cursor
-                seg_x1 = min(x1, seg_x0 + seg_w)
-                if seg_x1 <= seg_x0:
+                if length <= 0 or cursor >= x1:
                     continue
-
-                # Minimalna przerwa wizualna, żeby segmenty się nie zlewały/nakładały.
-                draw_x0 = seg_x0 + 1
-                draw_x1 = seg_x1 - 1
-                if draw_x1 <= draw_x0:
-                    draw_x0 = seg_x0
-                    draw_x1 = seg_x1
-
-                self.canvas.create_rectangle(draw_x0, bar_y0, draw_x1, bar_y1, fill="#2A1016", outline=RED)
-                self._draw_angle_mark(draw_x0, bar_y0, bar_y1, float(cut.get("angle_left", 0) or 0), left_side=True)
-                self._draw_angle_mark(draw_x1, bar_y0, bar_y1, float(cut.get("angle_right", 0) or 0), left_side=False)
-
-                text = _cut_text(length, cut.get("angle_left", 0), cut.get("angle_right", 0))
-                if seg_w > 75:
-                    self.canvas.create_text(
-                        (draw_x0 + draw_x1) / 2,
-                        bar_y0 - 8,
-                        text=text,
-                        fill=TEXT,
-                        font=("Consolas", 8, "bold"),
-                    )
-
-                # Rzaz jako czerwona kreska między detalami.
-                cursor = seg_x1
-                if cut_idx < len(cuts) - 1 and kerf > 0:
-                    kerf_w = max(1, usable_w * kerf / bar_len)
-                    kerf_x0 = cursor
-                    kerf_x1 = min(x1, cursor + kerf_w)
-                    self.canvas.create_rectangle(
-                        kerf_x0,
-                        bar_y0 - 3,
-                        kerf_x1,
-                        bar_y1 + 3,
-                        fill=RED_HOT,
-                        outline=RED_HOT,
-                    )
-                    cursor += kerf_w
+                seg_end = min(x1, cursor + usable_w * length / bar_len)
+                span = seg_end - cursor
+                if span <= 0:
+                    continue
+                center = (cursor + seg_end) / 2
+                edge_left = float(cut.get("angle_left", 0) or 0)
+                edge_right = float(cut.get("angle_right", 0) or 0)
+                angle_left, angle_right = signed_angle(edge_left), signed_angle(edge_right)
+                length_txt = f"{length:g} mm"
+                angles = f"L/P {angle_left}" if edge_left == edge_right else f"L {angle_left} · P {angle_right}"
+                tag = f"map_{idx}_{part_no}"
+                gap = min(1.0, span / 4)
+                canvas.create_rectangle(cursor + gap, bar_y0, seg_end - gap, bar_y1,
+                                        fill="#391A22", outline=RED, tags=(tag, "map_part"))
+                if font.measure(length_txt) + 10 <= span:
+                    canvas.create_text(center, (bar_y0 + bar_y1) / 2, text=length_txt, fill=TEXT,
+                                       font=font, tags=(tag, "map_length"))
+                if font.measure(angles) + 10 <= span:
+                    canvas.create_text(center, bar_y1 + 13, text=angles, fill="#FFD4D7",
+                                       font=font, tags=(tag, "map_angle"))
+                datum = normalize_length_datum(cut.get("length_datum"))
+                description = f"Sztanga {idx} · detal {part_no} · {length_txt} · L {angle_left} · P {angle_right}"
+                if datum:
+                    description += f" · {length_datum_label(datum)}"
+                canvas.tag_bind(tag, "<Button-1>", lambda _event, msg=description: self.var_map_detail.set(msg))
+                cursor = seg_end
+                if part_no < len(cuts):
+                    cursor += usable_w * kerf / bar_len
 
             waste = float(bar.get("waste_mm", 0) or 0)
-            if waste > 0:
-                waste_x0 = max(cursor, x0)
-                self.canvas.create_rectangle(waste_x0, bar_y0, x1, bar_y1, fill="#202026", outline=GRID)
-                if x1 - waste_x0 > 55:
-                    self.canvas.create_text(
-                        (waste_x0 + x1) / 2,
-                        bar_y1 + 13,
-                        text=f"odpad {format_mm(waste)}",
-                        fill=YELLOW,
-                        font=("Segoe UI", 8),
-                    )
-
-            usage = float(bar.get("used_mm", 0) or 0) / bar_len * 100 if bar_len else 0
-            self.canvas.create_text(
-                x1,
-                y + 5,
-                text=f"{usage:.1f}%",
-                anchor="e",
-                fill=GREEN if usage >= 80 else YELLOW,
-                font=("Segoe UI", 9, "bold"),
-            )
-        self.canvas.bind("<Configure>", self._on_window_resize)
-
-    def _draw_angle_mark(self, x: float, y0: float, y1: float, angle: float, left_side: bool) -> None:
-        """Rysuje symbol cięcia na końcu segmentu.
-
-        0° jako pionowa kreska.
-        Kąt 1–60° jako ukośnik.
-        """
-        angle = clamp_saw_angle(float(angle or 0))
-        if abs(angle) < 0.001:
-            self.canvas.create_line(x, y0 - 4, x, y1 + 4, fill=TEXT, width=2)
-            return
-
-        if angle > 0:
-            self.canvas.create_line(x - 8, y1 + 5, x + 8, y0 - 5, fill=RED_HOT, width=3)
-        else:
-            self.canvas.create_line(x - 8, y0 - 5, x + 8, y1 + 5, fill=RED_HOT, width=3)
-        self.canvas.create_text(
-            x,
-            y0 - 13,
-            text=f"{angle:g}°",
-            fill=RED_HOT,
-            font=("Segoe UI", 7, "bold"),
-        )
+            if waste > 0 and cursor < x1:
+                waste_label = f"Odpad {waste:g} mm"
+                if font.measure(waste_label) + 10 <= x1 - cursor:
+                    canvas.create_text((cursor + x1) / 2, (bar_y0 + bar_y1) / 2, text=waste_label,
+                                       font=font, fill=YELLOW, tags=(f"map_unused_{idx}", "map_waste"))
+                canvas.create_rectangle(cursor, bar_y0, x1, bar_y1, outline=GRID, tags=(f"map_unused_{idx}", "map_waste"))
+                canvas.tag_bind(f"map_unused_{idx}", "<Button-1>",
+                                lambda _event, msg=f"Sztanga {idx} · {waste_label}": self.var_map_detail.set(msg))
 
     def _save_last_result(self) -> None:
         if self._last_result is None:
