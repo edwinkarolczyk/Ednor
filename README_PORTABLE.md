@@ -111,3 +111,13 @@ dist/Ednor.exe
 ```bash
 py -m py_compile gui_cutting.py core/cutting_storage.py core/ednor_paths.py check_ednor_core.py
 ```
+
+## Numer wersji i ikona
+
+Numer produktu pochodzi z `core/ednor_app.py`. Jest widoczny w oknie programu,
+a `build_exe.bat` wpisuje go także we właściwości `Ednor.exe`. Przy kolejnym
+wydaniu zmień `APP_VERSION` w tym jednym miejscu. Ikona okna i pliku EXE
+pochodzi z katalogu `assets`. Kompilacja Windows w GitHub Actions publikuje
+artefakt nazwany według wersji; ręczne uruchomienie jest dostępne w zakładce Actions.
+
+Nazwa programu pozostaje `Ednor.exe`; folder danych nadal nazywa się `Ednor_data`.

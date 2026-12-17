@@ -1,0 +1,47 @@
+name: Ednor Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - core/ednor_app.py
+      - assets/**
+      - .github/workflows/ednor_windows.yml
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test and build Ednor.exe
+        id: build
+        shell: pwsh
+        run: |
+          python check_ednor_core.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python check_ednor_nc.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install 'pyinstaller>=6,<7'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = python -m core.ednor_app
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m core.ednor_app --windows-resource ednor-version.tmp
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m PyInstaller --noconfirm --onefile --windowed --name Ednor --icon assets/ednor.ico --add-data 'assets;assets' --version-file ednor-version.tmp gui_cutting.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $file = Get-Item dist/Ednor.exe
+          if ($file.VersionInfo.ProductVersion -ne $version) { throw 'Incorrect product version in Ednor.exe' }
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($file.FullName)
+          if ($null -eq $icon) { throw 'Missing executable icon' }
+          $icon.Dispose()
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ednor-Windows-${{ steps.build.outputs.version }}
+          path: dist/Ednor.exe
+          if-no-files-found: error

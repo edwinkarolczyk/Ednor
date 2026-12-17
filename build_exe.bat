@@ -1,44 +1,21 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-
-echo ==========================================
-echo EDNOR - build portable EXE
-echo ==========================================
-
-if not exist ".venv" (
-    echo [INFO] Tworze venv...
-    py -m venv .venv
+echo Budowanie Ednor.exe...
+if not exist ".venv\Scripts\python.exe" (
+  py -m venv .venv || goto :fail
 )
-
-call ".venv\Scripts\activate.bat"
-
-echo [INFO] Aktualizuje pip...
-python -m pip install --upgrade pip
-
-echo [INFO] Instaluje PyInstaller...
-python -m pip install pyinstaller
-
-echo [INFO] Buduje Ednor.exe...
-pyinstaller ^
-  --onefile ^
-  --windowed ^
-  --name Ednor ^
-  gui_cutting.py
-
-echo.
-echo ==========================================
-echo GOTOWE
-echo Plik:
-echo dist\Ednor.exe
-echo ==========================================
-echo.
-echo TEST PORTABLE:
-echo 1. Skopiuj dist\Ednor.exe do pustego folderu.
-echo 2. Uruchom Ednor.exe.
-echo 3. Program ma utworzyc Ednor_data obok EXE.
-echo 4. Dodaj surowiec, transport i rozkroj.
-echo 5. Zamknij i uruchom ponownie.
-echo 6. Dane maja zostac w Ednor_data.
-echo.
+set "PYTHON=.venv\Scripts\python.exe"
+"%PYTHON%" -m pip install "pyinstaller>=6,<7" || goto :fail
+"%PYTHON%" -m core.ednor_app --windows-resource ednor-version.tmp || goto :fail
+"%PYTHON%" -m PyInstaller --noconfirm --onefile --windowed --name Ednor --icon "assets\ednor.ico" --add-data "assets;assets" --version-file ednor-version.tmp gui_cutting.py || goto :fail
+del ednor-version.tmp
+echo Gotowe: dist\Ednor.exe
 pause
+exit /b 0
+
+:fail
+if exist ednor-version.tmp del ednor-version.tmp
+echo Nie udalo sie zbudowac Ednor.exe.
+pause
+exit /b 1

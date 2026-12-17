@@ -1,5 +1,5 @@
 # Plik: gui_cutting.py
-# Wersja: 1.1.6
+# Wersja programu: core/ednor_app.py
 # Data: 2026-05-03 15:55 UTC
 # Zakres: hotfix pack/grid w głównym CuttingFrame
 # Zmiany:
@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Dict, List, Optional
 
 from core.cutting_models import CutItem
+from core.ednor_app import APP_VERSION, icon_path
 from core.cutting_machine_profiles import (
     MACHINE_PROFILES, MACHINE_SETTING, get_machine_profile, machine_angle_issues,
 )
@@ -373,6 +374,18 @@ def _apply_cutting_theme(root: tk.Misc) -> None:
     )
 
 
+def _set_ednor_window_identity(win):
+    win.title(f"{APP_NAME} {APP_VERSION} — Rozkrój / cięcie")
+    try:
+        # Keep a reference for the lifetime of the window (Tk images are objects).
+        win._ednor_icon = tk.PhotoImage(master=win, file=str(icon_path("png")))
+        win.iconphoto(True, win._ednor_icon)
+        if win.tk.call("tk", "windowingsystem") == "win32":
+            win.iconbitmap(default=str(icon_path("ico")))
+    except tk.TclError:
+        pass  # An optional icon should never prevent the portable app from running.
+
+
 def _setup_window_geometry(root: tk.Misc) -> None:
     """Ustawia sensowny rozmiar głównego okna."""
     try:
@@ -524,7 +537,7 @@ class CuttingFrame(ttk.Frame):
 
         title_box = ttk.Frame(header, style="Cut.TFrame")
         title_box.pack(side="left", padx=(0, 18))
-        ttk.Label(title_box, text=APP_NAME.upper(), style="Cut.Title.TLabel").pack(anchor="w")
+        ttk.Label(title_box, text=f"{APP_NAME.upper()} {APP_VERSION}", style="Cut.Title.TLabel").pack(anchor="w")
         ttk.Label(title_box, text=APP_SUBTITLE, wraplength=230, style="Cut.Muted.TLabel").pack(anchor="w")
 
         job_box = ttk.Frame(header, style="Cut.TFrame")
@@ -3753,7 +3766,7 @@ class _StockBarDialog:
 class CuttingWindow:
     def __init__(self, master, config: Optional[Dict[str, Any]] = None):
         self.win = tk.Toplevel(master)
-        self.win.title(f"{APP_NAME} — Rozkrój / cięcie")
+        _set_ednor_window_identity(self.win)
         self.win.geometry("1400x850")
         self.win.minsize(1100, 700)
         _apply_cutting_theme(self.win)
@@ -3816,7 +3829,7 @@ def open_panel_cutting(parent, root=None, app=None, notebook=None, *args, **kwar
 
 if __name__ == "__main__":
     root = tk.Tk()
-    root.title(f"{APP_NAME} — Rozkrój / cięcie")
+    _set_ednor_window_identity(root)
     _setup_window_geometry(root)
     _apply_cutting_theme(root)
     frame = CuttingFrame(root)
