@@ -6,12 +6,27 @@ from unittest.mock import patch
 from core import cutting_storage as storage
 from core.cutting_nc_preview import classify_boundary, render_nc_preview
 from core.cutting_models import CutItem, StockBar
+from core.cutting_preview_geometry import strip_outlines
 from core.cutting_machine_profiles import MACHINE_SETTING, get_machine_profile, machine_angle_issues
 from core.cutting_optimizer import optimize_cutting
 from gui_cutting import CuttingFrame
 
 
 class NcPreviewTests(unittest.TestCase):
+    def test_screen_outlines_preserve_cut_direction_and_do_not_overlap(self):
+        a, b, c = strip_outlines([(0, 100, -60, -60), (100, 201, -60, -50),
+                                 (201, 202, 60, 0)], 0, 24)
+        self.assertEqual(a[2], b[0])
+        self.assertEqual(a[4], b[6])
+        self.assertLessEqual(b[2], c[0] + 1e-8)
+        self.assertLessEqual(b[4], c[6] + 1e-8)
+        self.assertGreaterEqual(a[0], 0)
+        self.assertLess(a[0], a[6])
+        self.assertGreater(c[0], c[6])
+        self.assertEqual(c[2], c[4])
+        self.assertLessEqual(c[4], 202)
+        self.assertLess(c[6], c[4])
+
     def test_adjacent_physical_lines(self):
         for left, right, expected in (
             (45, 45, "candidate"), (0, 0, "candidate"), (-60, -60, "candidate"),

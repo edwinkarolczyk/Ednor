@@ -14,6 +14,7 @@ from tkinter.font import Font
 from typing import Any, Dict, List, Optional
 
 from core.cutting_models import CutItem
+from core.cutting_preview_geometry import strip_outlines
 from core.ednor_app import APP_VERSION, icon_path
 from core.cutting_machine_profiles import (
     MACHINE_PROFILES, MACHINE_SETTING, get_machine_profile, machine_angle_issues,
@@ -1838,7 +1839,7 @@ class CuttingFrame(ttk.Frame):
         map_scroll.grid(row=1, column=1, sticky="ns", padx=(4, 8), pady=(8, 3))
         self.canvas.configure(yscrollcommand=map_scroll.set)
         self.canvas.bind("<Configure>", self._on_window_resize, add="+")
-        self.var_map_detail = tk.StringVar(value="Kliknij detal, żeby zobaczyć jego długość i oba kąty.")
+        self.var_map_detail = tk.StringVar(value="Skosy na schemacie są poglądowe. Kliknij detal, żeby zobaczyć oba kąty.")
         detail = ttk.Label(preview_box, textvariable=self.var_map_detail, style="Cut.Muted.TLabel",
                            justify="left")
         detail.grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 5))
@@ -2351,7 +2352,7 @@ class CuttingFrame(ttk.Frame):
                 tags=(_usage_tag(usage_val),),
             )
 
-        self.var_map_detail.set("Kliknij detal, żeby zobaczyć jego długość i oba kąty.")
+        self.var_map_detail.set("Skosy na schemacie są poglądowe. Kliknij detal, żeby zobaczyć oba kąty.")
         self._draw_preview(data)
         self._render_operator_card(data)
         self._render_summary(data)
@@ -2460,24 +2461,29 @@ class CuttingFrame(ttk.Frame):
             canvas.create_rectangle(x0, bar_y0, x1, bar_y1, fill="#25252F", outline=GRID)
             cursor = x0
             cuts = bar.get("cuts") or []
+            segments, part_rows = [], []
             for part_no, cut in enumerate(cuts, 1):
                 length = float(cut.get("length_mm", 0) or 0)
                 if length <= 0 or cursor >= x1:
                     continue
                 seg_end = min(x1, cursor + usable_w * length / bar_len)
-                span = seg_end - cursor
-                if span <= 0:
-                    continue
-                center = (cursor + seg_end) / 2
                 edge_left = float(cut.get("angle_left", 0) or 0)
                 edge_right = float(cut.get("angle_right", 0) or 0)
+                segments.append((cursor, seg_end, edge_left, edge_right))
+                part_rows.append((part_no, cut, length))
+                cursor = seg_end
+                if part_no < len(cuts):
+                    cursor += usable_w * kerf / bar_len
+
+            outlines = strip_outlines(segments, bar_y0, bar_y1)
+            for (start, end, edge_left, edge_right), (part_no, cut, length), outline in zip(segments, part_rows, outlines):
+                span = end - start
+                center = (start + end) / 2
                 angle_left, angle_right = signed_angle(edge_left), signed_angle(edge_right)
                 length_txt = f"{length:g} mm"
                 angles = f"L/P {angle_left}" if edge_left == edge_right else f"L {angle_left} · P {angle_right}"
                 tag = f"map_{idx}_{part_no}"
-                gap = min(1.0, span / 4)
-                canvas.create_rectangle(cursor + gap, bar_y0, seg_end - gap, bar_y1,
-                                        fill="#391A22", outline=RED, tags=(tag, "map_part"))
+                canvas.create_polygon(*outline, fill="#391A22", outline=RED, width=1, tags=(tag, "map_part"))
                 if font.measure(length_txt) + 10 <= span:
                     canvas.create_text(center, (bar_y0 + bar_y1) / 2, text=length_txt, fill=TEXT,
                                        font=font, tags=(tag, "map_length"))
@@ -2489,9 +2495,6 @@ class CuttingFrame(ttk.Frame):
                 if datum:
                     description += f" · {length_datum_label(datum)}"
                 canvas.tag_bind(tag, "<Button-1>", lambda _event, msg=description: self.var_map_detail.set(msg))
-                cursor = seg_end
-                if part_no < len(cuts):
-                    cursor += usable_w * kerf / bar_len
 
             waste = float(bar.get("waste_mm", 0) or 0)
             if waste > 0 and cursor < x1:

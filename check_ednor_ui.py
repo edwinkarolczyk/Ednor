@@ -79,7 +79,12 @@ def main():
             frame._draw_preview({"bars_used": bars, "saw_kerf_mm": 2.5})
             assert "L −50° · P −60°" in [map_canvas.itemcget(i, "text") for i in map_canvas.find_withtag("map_angle")]
             tiny, = map_canvas.find_withtag("map_1_3")
-            x0, y0, x1, y1 = map_canvas.coords(tiny)
+            assert map_canvas.type(tiny) == "polygon"
+            coords = map_canvas.coords(tiny)
+            assert coords[0] < coords[6]  # negative left skew, exactly as in the detail editor
+            assert coords[2] == coords[4]  # right edge is perpendicular
+            x0, x1 = min(coords[::2]), max(coords[::2])
+            y0, y1 = min(coords[1::2]), max(coords[1::2])
             map_canvas.event_generate("<Motion>", x=int((x0+x1)/2), y=int((y0+y1)/2))
             root.update()
             map_canvas.event_generate("<Button-1>", x=int((x0+x1)/2), y=int((y0+y1)/2))
