@@ -9,6 +9,8 @@ on:
       - .github/workflows/ednor_windows.yml
 permissions:
   contents: read
+env:
+  PYTHONUTF8: '1'
 jobs:
   portable:
     runs-on: windows-latest
