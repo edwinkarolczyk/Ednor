@@ -9,6 +9,25 @@ MM_PER_M = 1000.0
 MIN_SAW_ANGLE = -60.0
 MAX_SAW_ANGLE = 60.0
 
+# Stable codes for stored calculations and list CSV; labels only for display.
+LENGTH_DATUM_LABELS = {
+    "": "Nie określono",
+    "long_edge": "Po długiej stronie",
+    "short_edge": "Po krótkiej stronie",
+    "centerline": "W osi profilu",
+}
+
+
+def normalize_length_datum(value: object) -> str:
+    raw = str(value or "").strip().casefold()
+    if raw in LENGTH_DATUM_LABELS:
+        return raw
+    return next((code for code, label in LENGTH_DATUM_LABELS.items() if label.casefold() == raw), "")
+
+
+def length_datum_label(value: object) -> str:
+    return LENGTH_DATUM_LABELS[normalize_length_datum(value)]
+
 
 def mm_to_m(value_mm: float) -> float:
     return float(value_mm or 0) / MM_PER_M

@@ -41,6 +41,9 @@ from core.cutting_storage import (
     load_transports_raw,
 )
 from core.cutting_units import (
+    LENGTH_DATUM_LABELS,
+    length_datum_label,
+    normalize_length_datum,
     clamp_saw_angle,
     format_mm,
     parse_length_to_mm,
@@ -70,7 +73,7 @@ def strategy_label_to_key(value: str) -> str:
 
 
 MAT_COLUMNS = ("display",)
-CUT_COLUMNS = ("material", "length", "angle_l", "angle_r", "qty", "label")
+CUT_COLUMNS = ("material", "length", "angle_l", "angle_r", "qty", "label", "length_datum")
 RESULT_COLUMNS = ("bar", "source", "cuts", "waste", "usage")
 CALC_COLUMNS = ("id", "created", "status", "job", "bars", "usage")
 STOCK_COLUMNS = ("kind", "material", "length", "qty", "total_mb", "price", "value", "transport", "location")
@@ -1453,7 +1456,7 @@ class CuttingFrame(ttk.Frame):
         ttk.Button(tools, text="Eksport CSV", command=self._export_cuts_csv, style="Cut.TButton").pack(side="left", padx=(0, 6))
         ttk.Label(
             tools,
-            text="CSV kolumny: material_id,length_mm,angle_left,angle_right,qty,label",
+            text="CSV: material_id,length_mm,angle_left,angle_right,qty,label,length_datum",
             style="Cut.Muted.TLabel",
         ).pack(side="left", padx=(8, 0))
 
@@ -1474,6 +1477,7 @@ class CuttingFrame(ttk.Frame):
             "angle_r": "Kąt P",
             "qty": "Ilość",
             "label": "Opis",
+            "length_datum": "Baza długości",
         }
         widths = {
             "material": 170,
@@ -1481,7 +1485,8 @@ class CuttingFrame(ttk.Frame):
             "angle_l": 70,
             "angle_r": 70,
             "qty": 55,
-            "label": 180,
+            "label": 160,
+            "length_datum": 135,
         }
         for col in CUT_COLUMNS:
             self.tree_cuts.heading(col, text=labels[col])
@@ -1808,6 +1813,7 @@ class CuttingFrame(ttk.Frame):
         angle_right: float,
         qty: int,
         label: str,
+        length_datum: str = "",
     ) -> None:
         self.tree_cuts.insert(
             "",
@@ -1819,6 +1825,7 @@ class CuttingFrame(ttk.Frame):
                 f"{clamp_saw_angle(float(angle_right)):g}",
                 str(int(qty)),
                 label,
+                length_datum_label(length_datum),
             ),
         )
         if material_id:
@@ -2014,6 +2021,7 @@ class CuttingFrame(ttk.Frame):
                         angle_right=validate_saw_angle(float(str(values[3]).replace(",", "."))),
                         qty=int(values[4]),
                         label=str(values[5]).strip(),
+                        length_datum=normalize_length_datum(values[6] if len(values) > 6 else ""),
                     )
                 )
             except Exception:
@@ -2379,6 +2387,7 @@ class CuttingFrame(ttk.Frame):
                         "angle_right": str(values[3]),
                         "qty": str(values[4]),
                         "label": str(values[5]) if len(values) > 5 else "",
+                        "length_datum": normalize_length_datum(values[6] if len(values) > 6 else ""),
                     }
                 )
             except Exception:
@@ -2406,7 +2415,7 @@ class CuttingFrame(ttk.Frame):
                     length_mm = parse_length_to_mm(str(length_raw))
                     a_l = validate_saw_angle(float(str(angle_l).replace(",", ".")))
                     a_r = validate_saw_angle(float(str(angle_r).replace(",", ".")))
-                    self._insert_cut_row(material_id, length_mm, a_l, a_r, int(qty), str(label))
+                    self._insert_cut_row(material_id, length_mm, a_l, a_r, int(qty), str(label), row.get("length_datum") or "")
                     imported += 1
         except Exception as exc:
             messagebox.showerror("Import CSV", f"Nie udało się zaimportować CSV:\n{exc}")
@@ -2429,7 +2438,7 @@ class CuttingFrame(ttk.Frame):
             with open(path, "w", encoding="utf-8-sig", newline="") as handle:
                 writer = csv.DictWriter(
                     handle,
-                    fieldnames=["material_id", "length_mm", "angle_left", "angle_right", "qty", "label"],
+                    fieldnames=["material_id", "length_mm", "angle_left", "angle_right", "qty", "label", "length_datum"],
                 )
                 writer.writeheader()
                 writer.writerows(rows)
@@ -2485,6 +2494,7 @@ class CuttingFrame(ttk.Frame):
             "angle_right": values[3],
             "qty": values[4],
             "label": values[5],
+            "length_datum": values[6] if len(values) > 6 else "",
         }
         dialog = _CutRowDialog(self, data)
         self.wait_window(dialog.win)
@@ -2498,6 +2508,7 @@ class CuttingFrame(ttk.Frame):
                     f'{dialog.result["angle_right"]:g}',
                     str(int(dialog.result["qty"])),
                     dialog.result["label"],
+                    length_datum_label(dialog.result["length_datum"]),
                 ),
             )
             self._remember_last_material(dialog.result["material_id"])
@@ -3386,7 +3397,7 @@ class _CutRowDialog:
         self.win.transient(parent.winfo_toplevel())
         self.win.grab_set()
         _apply_cutting_theme(self.win)
-        _setup_dialog_window(self.win, "620x430", (560, 380))
+        _setup_dialog_window(self.win, "620x465", (560, 420))
 
         self.parent = parent
         last_len = float(getattr(parent, "_last_cut_length_mm", DEFAULT_CUT_LENGTH_MM) or DEFAULT_CUT_LENGTH_MM)
@@ -3398,6 +3409,7 @@ class _CutRowDialog:
         self.v_angle_r = tk.StringVar(value=str(_fmt_num(row.get("angle_right", last_ang_r))))
         self.v_qty = tk.StringVar(value=str(row.get("qty", "1")))
         self.v_label = tk.StringVar(value=str(row.get("label", "")))
+        self.v_length_datum = tk.StringVar(value=length_datum_label(row.get("length_datum")))
 
         def _open_combobox_safely(combo: ttk.Combobox) -> None:
             """Bezpiecznie otwiera listę ttk.Combobox bez generowania eventów klawiatury.
@@ -3452,8 +3464,13 @@ class _CutRowDialog:
             ttk.Label(self.win, text=label, style="Cut.TLabel").grid(row=idx, column=0, padx=10, pady=6, sticky="w")
             ttk.Entry(self.win, textvariable=var, width=30, style="Cut.TEntry").grid(row=idx, column=1, padx=10, pady=6, sticky="ew")
 
+        datum_row = len(fields) + 1
+        ttk.Label(self.win, text="Baza długości", style="Cut.TLabel").grid(row=datum_row, column=0, padx=10, pady=6, sticky="w")
+        ttk.Combobox(self.win, textvariable=self.v_length_datum, values=tuple(LENGTH_DATUM_LABELS.values()),
+                     state="readonly").grid(row=datum_row, column=1, padx=10, pady=6, sticky="ew")
+
         btns = ttk.Frame(self.win, style="Cut.TFrame")
-        btns.grid(row=len(fields) + 1, column=0, columnspan=2, pady=(10, 10))
+        btns.grid(row=datum_row + 1, column=0, columnspan=2, pady=(10, 10))
         ttk.Button(btns, text="OK", command=self._ok, style="Cut.Red.TButton").pack(side="left", padx=5)
         ttk.Button(btns, text="Anuluj", command=self.win.destroy, style="Cut.TButton").pack(side="left", padx=5)
         ttk.Label(
@@ -3464,7 +3481,7 @@ class _CutRowDialog:
             ),
             style="Cut.Muted.TLabel",
             wraplength=420,
-        ).grid(row=len(fields) + 2, column=0, columnspan=2, padx=10, pady=(0, 10), sticky="w")
+        ).grid(row=datum_row + 2, column=0, columnspan=2, padx=10, pady=(0, 10), sticky="w")
 
     def _ok(self) -> None:
         try:
@@ -3484,6 +3501,7 @@ class _CutRowDialog:
                 "angle_right": validate_saw_angle(float(angle_r_raw.replace(",", "."))) if angle_r_raw else last_ang_r,
                 "qty": int(self.v_qty.get()),
                 "label": self.v_label.get().strip(),
+                "length_datum": normalize_length_datum(self.v_length_datum.get()),
             }
         except Exception:
             messagebox.showerror("Rozkrój", "Sprawdź liczby w formularzu.")

@@ -49,6 +49,56 @@ class NcPreviewTests(unittest.TestCase):
         self.assertNotIn("<script", content)
         self.assertNotIn("accepted_at", result)
 
+    def test_length_datums_survive_csv_and_optimization_without_changing_lengths(self):
+        class Tree:
+            values = {}
+            def insert(self, _parent, _position, values):
+                self.values[str(len(self.values))] = values
+            def get_children(self):
+                return list(self.values)
+            def item(self, iid, attribute):
+                assert attribute == "values"
+                return self.values[iid]
+
+        class Frame:
+            tree_cuts = Tree()
+            _insert_cut_row = CuttingFrame._insert_cut_row
+            _cut_rows_for_csv = CuttingFrame._cut_rows_for_csv
+            def _remember_last_material(self, _material):
+                pass
+
+        frame = Frame()
+        with tempfile.TemporaryDirectory() as tmp:
+            imported = Path(tmp, "import.csv")
+            exported = Path(tmp, "export.csv")
+            imported.write_text(
+                "material_id,length_mm,angle_left,angle_right,qty,label,length_datum\n"
+                "P,742,0,45,2,Pierwszy,long_edge\nP,650,45,0,1,Drugi,short_edge\n"
+                "P,500,40,0,1,Starszy\n", encoding="utf-8"
+            )
+            with patch("gui_cutting.update_cutting_setting"), patch("gui_cutting.messagebox.showinfo"), \
+                 patch("gui_cutting.messagebox.showerror") as error, \
+                 patch("gui_cutting.filedialog.askopenfilename", return_value=imported), \
+                 patch("gui_cutting.filedialog.asksaveasfilename", return_value=exported):
+                CuttingFrame._import_cuts_csv(frame)
+                CuttingFrame._export_cuts_csv(frame)
+                error.assert_not_called()
+            self.assertIn("Drugi,short_edge", exported.read_text(encoding="utf-8-sig"))
+            self.assertIn("Starszy,", exported.read_text(encoding="utf-8-sig"))
+        items = CuttingFrame._read_cut_items(frame)
+        self.assertEqual([x.length_datum for x in items], ["long_edge", "short_edge", ""])
+        self.assertEqual([x.length_mm for x in items], [742, 650, 500])
+        self.assertEqual(CutItem.from_dict(items[0].to_dict()).length_datum, "long_edge")
+        old = CutItem.from_dict({"material_id": "P", "length_mm": 500})
+        self.assertEqual(old.length_datum, "")
+        result = optimize_cutting(job_id="Bazy", items=items, stock_bars=[StockBar("P", 6000)]).to_dict()
+        cuts = result["bars_used"][0]["cuts"]
+        self.assertEqual([cut["length_datum"] for cut in cuts], ["long_edge", "long_edge", "short_edge", ""])
+        rendered = render_nc_preview("Bazy", [("Profil", "stock", 6000, cuts)])
+        self.assertEqual(rendered.count("Baza długości: Po długiej stronie"), 2)
+        self.assertIn("Baza długości: Po krótkiej stronie", rendered)
+        self.assertIn("Skos: nie określono bazy długości.", rendered)
+
     def test_empty_result_is_not_exported(self):
         with self.assertRaises(ValueError):
             render_nc_preview("Puste", [("Profil", "stock", 6000, [])])

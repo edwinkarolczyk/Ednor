@@ -29,6 +29,10 @@ Plik jest jedynie kopią podglądu; po ponownym eksporcie podmień go na Pi.
   i +45°/−45°). Pierwszy przypadek to kandydat na wspólne cięcie, nie potwierdzenie.
 - Pozwala tymczasowo oznaczyć szew osobno dla każdej sztangi na przekroju
   patrząc od strony podawania. Nie zapisuje tego do kartoteki ani nie planuje szwu wewnątrz detalu.
+- W edytorze pozycji wybierz **Baza długości** dla danego detalu: po długiej lub
+  krótkiej stronie, w osi albo „Nie określono”. Baza trafia do kalkulacji, podglądu
+  oraz eksportu/importu listy cięć CSV (opcjonalna kolumna `length_datum`);
+  starsze pozycje pozostają nieokreślone. Nie zmienia liczby milimetrów.
 - Nie przelicza rozkroju ani rzazu pod skosy. Nie wyznacza pozycji osi, nie generuje
   komend, nie wpływa na stan magazynu i nie podłącza się do napędów.
 - Przed etapem planowania pod konkretną piłę trzeba jednoznacznie ustalić bazę długości

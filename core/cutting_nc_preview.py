@@ -4,6 +4,8 @@ from __future__ import annotations
 from html import escape
 from math import isfinite
 
+from core.cutting_units import length_datum_label, normalize_length_datum
+
 SEAM_SIDES = ("Bez oznaczenia", "Góra", "Dół", "Lewa ścianka", "Prawa ścianka")
 
 
@@ -48,6 +50,10 @@ def render_nc_preview(job, groups, *, missing_count=0):
         for part_no, cut in enumerate(cuts, 1):
             left, right = cut.get("angle_left"), cut.get("angle_right")
             label = e(cut.get("label")) or f"Detal {part_no}"
+            datum = normalize_length_datum(cut.get("length_datum"))
+            has_skos = any(_number(angle) not in (None, 0) for angle in (left, right))
+            basis = (f'<p class="datum">Baza długości: {length_datum_label(datum)}</p>' if datum else
+                     '<p class="datum invalid">Skos: nie określono bazy długości.</p>' if has_skos else "")
             if previous is not None:
                 kind = classify_boundary(previous.get("angle_right"), left)
                 boundary = {
@@ -57,7 +63,7 @@ def render_nc_preview(job, groups, *, missing_count=0):
                 }[kind]
                 pieces.append(f'<li class="boundary {kind}">{boundary}</li>')
             pieces.append(f'<li><article><h3>{part_no}. {label}</h3>'
-                          f'<strong>{_mm(cut.get("length_mm"))}</strong><dl>'
+                          f'<strong>{_mm(cut.get("length_mm"))}</strong>{basis}<dl>'
                           f'<div><dt>Lewy koniec</dt><dd>{_angle(left)}</dd></div>'
                           f'<div><dt>Prawy koniec</dt><dd>{_angle(right)}</dd></div>'
                           '</dl></article></li>')
