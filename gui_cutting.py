@@ -7,11 +7,16 @@
 from __future__ import annotations
 
 import csv
+from math import isfinite, radians, tan
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Dict, List, Optional
 
 from core.cutting_models import CutItem
+from core.cutting_machine_profiles import (
+    MACHINE_PROFILES, MACHINE_SETTING, get_machine_profile, machine_angle_issues,
+)
+from core.cutting_nc_preview import render_nc_preview
 from core.cutting_optimizer import optimize_cutting
 from core.cutting_reports import generate_cutting_report_html
 from core.cutting_storage import (
@@ -40,6 +45,9 @@ from core.cutting_storage import (
     load_transports_raw,
 )
 from core.cutting_units import (
+    LENGTH_DATUM_LABELS,
+    length_datum_label,
+    normalize_length_datum,
     clamp_saw_angle,
     format_mm,
     parse_length_to_mm,
@@ -69,7 +77,7 @@ def strategy_label_to_key(value: str) -> str:
 
 
 MAT_COLUMNS = ("display",)
-CUT_COLUMNS = ("material", "length", "angle_l", "angle_r", "qty", "label")
+CUT_COLUMNS = ("material", "length", "angle_l", "angle_r", "qty", "label", "length_datum")
 RESULT_COLUMNS = ("bar", "source", "cuts", "waste", "usage")
 CALC_COLUMNS = ("id", "created", "status", "job", "bars", "usage")
 STOCK_COLUMNS = ("kind", "material", "length", "qty", "total_mb", "price", "value", "transport", "location")
@@ -98,7 +106,7 @@ DEFAULT_CUT_ANGLE_LEFT = 0
 DEFAULT_CUT_ANGLE_RIGHT = 0
 DEFAULT_CUT_QTY = 1
 DEFAULT_WINDOW_GEOMETRY = "1280x820"
-DEFAULT_WINDOW_MINSIZE = (1100, 700)
+DEFAULT_WINDOW_MINSIZE = (780, 560)
 DEFAULT_DIALOG_MINSIZE = (520, 360)
 DEFAULT_TRANSPORT_DIALOG_GEOMETRY = "980x680"
 DEFAULT_MATERIAL_DIALOG_GEOMETRY = "620x520"
@@ -369,7 +377,8 @@ def _setup_window_geometry(root: tk.Misc) -> None:
     """Ustawia sensowny rozmiar głównego okna."""
     try:
         top = root.winfo_toplevel()
-        top.geometry(DEFAULT_WINDOW_GEOMETRY)
+        want_w, want_h = map(int, DEFAULT_WINDOW_GEOMETRY.split("x"))
+        top.geometry(f"{min(want_w, top.winfo_screenwidth())}x{min(want_h, max(560, top.winfo_screenheight() - 70))}")
         top.minsize(*DEFAULT_WINDOW_MINSIZE)
         try:
             top.state("zoomed")
@@ -377,6 +386,68 @@ def _setup_window_geometry(root: tk.Misc) -> None:
             pass
     except Exception:
         pass
+
+
+def _wrap_toolbar(frame):
+    """Keep control order but wrap it when the parent grants less width."""
+    children = frame.pack_slaves()
+    for child in children:
+        child.pack_forget()
+
+    def flow(_event=None):
+        available = frame.winfo_width()
+        if available < 2:
+            return
+        x, y, line_height = 0, 0, 0
+        for child in children:
+            w = min(available, child.winfo_reqwidth())
+            if x and x + w > available:
+                x, y, line_height = 0, y + line_height + 4, 0
+            h = child.winfo_reqheight()
+            child.place(x=x, y=y, width=w, height=h)
+            x += w + 5
+            line_height = max(line_height, h)
+        height = y + line_height
+        if int(frame.cget("height")) != height:
+            frame.configure(height=height)
+    frame.bind("<Configure>", flow, add="+")
+    frame.after_idle(flow)
+    return flow
+
+
+def _draw_part_angles(canvas, left=None, right=None, length=""):
+    """Draw orientation from the operator's usual left/right view, not a CNC path."""
+    canvas.delete("all")
+    width, height = canvas.winfo_width(), canvas.winfo_height()
+    if width < 30 or height < 30:
+        return
+    if left is None or right is None:
+        canvas.create_text(width / 2, height / 2, text="Zaznacz detal, żeby zobaczyć jego kąty", fill=MUTED)
+        return
+    try:
+        l, r = (float(str(a).replace(",", ".")) for a in (left, right))
+        if not all(isfinite(a) and abs(a) <= 60 for a in (l, r)):
+            raise ValueError
+    except (TypeError, ValueError):
+        canvas.create_text(width / 2, height / 2, text="Podaj kąty od −60° do +60°", fill=MUTED)
+        return
+
+    span = min(width * .32, 235)
+    center = width / 2
+    y0, y1 = 23, height - 23
+    half_h = (y1 - y0) / 2
+    dx = lambda angle: max(-span * .6, min(span * .6, half_h * tan(radians(angle))))
+    xl, xr = center - span, center + span
+    dl, dr = dx(l), dx(r)
+    canvas.create_polygon(xl + dl, y0, xr + dr, y0, xr - dr, y1, xl - dl, y1,
+                          fill="#252A36", outline=MUTED, tags="part_diagram")
+    canvas.create_line(xl - dl, y1, xl + dl, y0, fill=RED_HOT, width=3, tags="angle_left")
+    canvas.create_line(xr - dr, y1, xr + dr, y0, fill=RED_HOT, width=3, tags="angle_right")
+    label = lambda angle: "0°" if angle == 0 else f"{angle:+g}°"
+    canvas.create_text(xl, 10, text=f"L: {label(l)}", fill=TEXT)
+    canvas.create_text(xr, 10, text=f"P: {label(r)}", fill=TEXT)
+    canvas.create_text(center, (y0 + y1) / 2, text=length, fill=TEXT)
+    canvas.create_text(center, height - 10, text="Schemat detalu · bez skali", fill=MUTED)
 
 
 def _make_tab_grid(tab: tk.Misc) -> None:
@@ -430,6 +501,7 @@ class CuttingFrame(ttk.Frame):
         self._settings: Dict[str, Any] = load_cutting_settings()
         self.var_tablet = tk.BooleanVar(value=False)
         self._resize_after_id = None
+        self._toolbar_flows = []
         self._last_cut_length_mm = float(self._settings.get("last_cut_length_mm", DEFAULT_CUT_LENGTH_MM) or DEFAULT_CUT_LENGTH_MM)
         self._last_cut_angle_left = float(self._settings.get("last_cut_angle_left", DEFAULT_CUT_ANGLE_LEFT) or DEFAULT_CUT_ANGLE_LEFT)
         self._last_cut_angle_right = float(self._settings.get("last_cut_angle_right", DEFAULT_CUT_ANGLE_RIGHT) or DEFAULT_CUT_ANGLE_RIGHT)
@@ -438,7 +510,8 @@ class CuttingFrame(ttk.Frame):
         self._refresh_calculations()
         self._refresh_stock_info()
         self.master = master.winfo_toplevel()
-        self.master.bind("<Configure>", self._on_window_resize)
+        self.master.bind("<Configure>", self._on_window_resize, add="+")
+        self.bind("<Configure>", self._fit_cutting_view, add="+")
 
     def _build_ui(self) -> None:
         header = ttk.Frame(self, style="Cut.TFrame")
@@ -451,25 +524,33 @@ class CuttingFrame(ttk.Frame):
 
         title_box = ttk.Frame(header, style="Cut.TFrame")
         title_box.pack(side="left", padx=(0, 18))
-        ttk.Label(title_box, text=f"{APP_NAME.upper()} — {APP_SUBTITLE}", style="Cut.Title.TLabel").pack(anchor="w")
-        ttk.Label(title_box, text="Rozkrój / cięcie", style="Cut.Muted.TLabel").pack(anchor="w")
+        ttk.Label(title_box, text=APP_NAME.upper(), style="Cut.Title.TLabel").pack(anchor="w")
+        ttk.Label(title_box, text=APP_SUBTITLE, wraplength=230, style="Cut.Muted.TLabel").pack(anchor="w")
 
-        ttk.Label(header, text="Zlecenie:", style="Cut.TLabel").pack(side="left", padx=(20, 5))
+        job_box = ttk.Frame(header, style="Cut.TFrame")
+        job_box.pack(side="left")
+        ttk.Label(job_box, text="Zlecenie:", style="Cut.TLabel").pack(side="left")
         self.var_job = tk.StringVar(value=DEFAULT_JOB_ID)
-        ttk.Entry(header, textvariable=self.var_job, width=24, style="Cut.TEntry").pack(side="left", padx=(5, 14))
+        ttk.Entry(job_box, textvariable=self.var_job, width=24, style="Cut.TEntry").pack(side="left", padx=(5, 14))
 
-        ttk.Label(header, text="Rzaz [mm]:", style="Cut.TLabel").pack(side="left")
+        kerf_box = ttk.Frame(header, style="Cut.TFrame")
+        kerf_box.pack(side="left")
+        ttk.Label(kerf_box, text="Rzaz [mm]:", style="Cut.TLabel").pack(side="left")
         self.var_kerf = tk.StringVar(value=f"{DEFAULT_KERF_MM:g}")
-        ttk.Entry(header, textvariable=self.var_kerf, width=8, style="Cut.TEntry").pack(side="left", padx=(5, 14))
+        ttk.Entry(kerf_box, textvariable=self.var_kerf, width=8, style="Cut.TEntry").pack(side="left", padx=(5, 14))
 
-        ttk.Label(header, text="Min. odpad [mm]:", style="Cut.TLabel").pack(side="left")
+        min_offcut_box = ttk.Frame(header, style="Cut.TFrame")
+        min_offcut_box.pack(side="left")
+        ttk.Label(min_offcut_box, text="Min. odpad [mm]:", style="Cut.TLabel").pack(side="left")
         self.var_min_offcut = tk.StringVar(value=f"{DEFAULT_MIN_OFFCUT_MM:g}")
-        ttk.Entry(header, textvariable=self.var_min_offcut, width=9, style="Cut.TEntry").pack(side="left", padx=(5, 14))
+        ttk.Entry(min_offcut_box, textvariable=self.var_min_offcut, width=9, style="Cut.TEntry").pack(side="left", padx=(5, 14))
 
-        ttk.Label(header, text="Strategia:", style="Cut.TLabel").pack(side="left")
+        strategy_box = ttk.Frame(header, style="Cut.TFrame")
+        strategy_box.pack(side="left")
+        ttk.Label(strategy_box, text="Strategia:", style="Cut.TLabel").pack(side="left")
         self.var_strategy = tk.StringVar(value=STRATEGY_LABELS[DEFAULT_STRATEGY])
         self.cbo_strategy = ttk.Combobox(
-            header,
+            strategy_box,
             textvariable=self.var_strategy,
             values=list(STRATEGY_LABELS.values()),
             width=22,
@@ -486,6 +567,8 @@ class CuttingFrame(ttk.Frame):
 
         ttk.Button(header, text="Ścieżki", command=self._show_paths, style="Cut.TButton").pack(side="right")
 
+        self._toolbar_flows.append(_wrap_toolbar(header))
+
         self.tabs = ttk.Notebook(self, style="Cut.TNotebook")
         self.tabs.grid(row=1, column=0, sticky="nsew")
 
@@ -497,7 +580,9 @@ class CuttingFrame(ttk.Frame):
         tab_needs = ttk.Frame(self.tabs, padding=(10, 10, 10, 10), style="Cut.TFrame")
         tab_settings = ttk.Frame(self.tabs, padding=(10, 10, 10, 10), style="Cut.TFrame")
 
-        for tab in (tab_start, tab_cutting, tab_materials, tab_stock, tab_transports, tab_needs, tab_settings):
+        tab_plugins = ttk.Frame(self.tabs, padding=(10, 10, 10, 10), style="Cut.TFrame")
+
+        for tab in (tab_start, tab_cutting, tab_materials, tab_stock, tab_transports, tab_needs, tab_settings, tab_plugins):
             _make_tab_grid(tab)
 
         self.tabs.add(tab_start, text="Start")
@@ -507,11 +592,24 @@ class CuttingFrame(ttk.Frame):
         self.tabs.add(tab_transports, text="Transporty")
         self.tabs.add(tab_needs, text="Zapotrzebowanie")
         self.tabs.add(tab_settings, text="Ustawienia")
+        self.tabs.add(tab_plugins, text="Wtyczki")
 
         self._build_start_tab(tab_start)
 
         main = ttk.Panedwindow(tab_cutting, orient="horizontal")
-        main.grid(row=0, column=0, sticky="nsew")
+        tab_cutting.rowconfigure(0, weight=0)
+        tab_cutting.rowconfigure(1, weight=1)
+        main.grid(row=1, column=0, sticky="nsew")
+        self._compact_nav = ttk.Frame(tab_cutting, style="Cut.TFrame")
+        self._compact_nav.grid(row=0, column=0, sticky="ew", pady=(0, 5))
+        self._compact_nav.grid_remove()
+        self._main_choice = 0
+        self._compact_cutting = False
+        for i, label in enumerate(("Lista cięć", "Wynik / operator")):
+            ttk.Button(self._compact_nav, text=label, command=lambda idx=i: self._choose_cutting_pane(idx),
+                       style="Cut.TButton").pack(side="left")
+        ttk.Button(self._compact_nav, text="Oblicz", command=self._calculate,
+                   style="Cut.Red.TButton").pack(side="left", padx=5)
 
         left = ttk.Frame(main, padding=(0, 0, 10, 0), style="Cut.TFrame")
         right = ttk.Frame(main, padding=(10, 0, 0, 0), style="Cut.TFrame")
@@ -521,6 +619,8 @@ class CuttingFrame(ttk.Frame):
         right.rowconfigure(0, weight=1)
         main.add(left, weight=2)
         main.add(right, weight=3)
+        self._cutting_split = main
+        self._cutting_panes = (left, right)
 
         left_split = ttk.Panedwindow(left, orient="vertical")
         left_split.grid(row=0, column=0, sticky="nsew")
@@ -542,7 +642,49 @@ class CuttingFrame(ttk.Frame):
         self._build_transports_tab(tab_transports)
         self._build_needs_tab(tab_needs)
         self._build_settings_tab(tab_settings)
+        self._build_plugins_tab(tab_plugins)
         self._build_footer()
+
+    def _fit_cutting_view(self, _event=None):
+        width, height = self.winfo_width(), self.winfo_height()
+        if min(width, height) < 2:
+            return
+        compact = width < 1150
+        if self._compact_cutting != compact:
+            self._compact_cutting = compact
+            if compact:
+                self._compact_nav.grid()
+            else:
+                self._compact_nav.grid_remove()
+            self._choose_cutting_pane(self._main_choice)
+        compact_right = height < 760 or compact
+        if self._compact_right != compact_right:
+            self._compact_right = compact_right
+            if compact_right:
+                self._right_nav.grid()
+            else:
+                self._right_nav.grid_remove()
+            self._choose_result_pane(self._result_choice)
+
+    @staticmethod
+    def _show_panes(split, choices, weights):
+        current = tuple(map(str, split.panes()))
+        if current == tuple(map(str, choices)):
+            return
+        for pane in current:
+            split.forget(pane)
+        for pane, weight in zip(choices, weights):
+            split.add(pane, weight=weight)
+
+    def _choose_cutting_pane(self, index):
+        self._main_choice = index
+        panes = (self._cutting_panes[index],) if self._compact_cutting else self._cutting_panes
+        self._show_panes(self._cutting_split, panes, (2, 3))
+
+    def _choose_result_pane(self, index):
+        self._result_choice = index
+        panes = (self._result_panes[index],) if self._compact_right else self._result_panes
+        self._show_panes(self._result_split, panes, (1, 2, 2))
 
     def _select_tab_by_text(self, text: str) -> None:
         if not hasattr(self, "tabs"):
@@ -955,6 +1097,38 @@ class CuttingFrame(ttk.Frame):
                     ),
                 )
             break
+
+    def _build_plugins_tab(self, parent) -> None:
+        box = ttk.Frame(parent, padding=(12, 12), style="Cut.Panel.TFrame")
+        box.grid(row=0, column=0, sticky="new")
+        ttk.Label(box, text="Maszyna do rozkroju", style="Cut.Subtitle.TLabel").pack(anchor="w")
+        self.var_machine_name = tk.StringVar(value=get_machine_profile(self._settings.get(MACHINE_SETTING)).label)
+        selector = ttk.Combobox(box, textvariable=self.var_machine_name, width=35, state="readonly",
+                                values=tuple(profile.label for profile in MACHINE_PROFILES.values()))
+        selector.pack(anchor="w", pady=8)
+        selector.bind("<<ComboboxSelected>>", self._save_machine_plugin)
+        self.var_machine_note = tk.StringVar()
+        ttk.Label(box, textvariable=self.var_machine_note, style="Cut.Muted.TLabel",
+                  wraplength=560, justify="left").pack(anchor="w")
+        self._refresh_machine_note()
+
+    def _save_machine_plugin(self, _event=None) -> None:
+        label = self.var_machine_name.get()
+        code = next((key for key, profile in MACHINE_PROFILES.items() if profile.label == label), "")
+        try:
+            update_cutting_setting(MACHINE_SETTING, code)
+        except OSError as exc:
+            self.var_machine_name.set(get_machine_profile(self._settings.get(MACHINE_SETTING)).label)
+            messagebox.showerror("Wtyczki", f"Nie udało się zapisać wyboru maszyny: {exc}")
+            return
+        self._settings[MACHINE_SETTING] = code
+        self._refresh_machine_note()
+        if self._last_result_dict:
+            self._render_summary(self._last_result_dict)
+
+    def _refresh_machine_note(self) -> None:
+        profile = get_machine_profile(self._settings.get(MACHINE_SETTING))
+        self.var_machine_note.set(profile.note + "\nWybrany profil zapisuje się automatycznie.")
 
     def _build_settings_tab(self, parent) -> None:
         top = ttk.Frame(parent, style="Cut.Panel.TFrame")
@@ -1397,6 +1571,37 @@ class CuttingFrame(ttk.Frame):
 
         messagebox.showinfo("Karta operatora", f"Zapisano:\n{path}")
 
+    def _export_nc_preview(self) -> None:
+        result = self._last_result_dict or {}
+        groups = [
+            (self._display_material(bar.get("material_id", "")), bar.get("source"),
+             bar.get("bar_length_mm"), bar.get("cuts") or [])
+            for bar in (result.get("bars_used") or [])
+        ]
+        try:
+            html = render_nc_preview(
+                result.get("job_id") or self.var_job.get(), groups,
+                missing_count=len(result.get("missing") or []),
+                machine_code=getattr(self, "_settings", {}).get(MACHINE_SETTING),
+            )
+        except ValueError as exc:
+            messagebox.showwarning("Podgląd Android / Pi", str(exc))
+            return
+        path = filedialog.asksaveasfilename(
+            title="Zapisz podgląd na Android / Raspberry Pi",
+            initialfile="ednor-operator.html",
+            defaultextension=".html", filetypes=[("HTML", "*.html")],
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(html)
+        except OSError as exc:
+            messagebox.showerror("Podgląd Android / Pi", str(exc))
+            return
+        messagebox.showinfo("Podgląd Android / Pi", f"Zapisano:\n{path}")
+
     def _build_cut_list(self, parent) -> None:
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(2, weight=1)
@@ -1407,13 +1612,15 @@ class CuttingFrame(ttk.Frame):
 
         # Przyciski akcji - bardziej przejrzysty układ
         actions = ttk.Frame(top, style="Cut.TFrame")
-        actions.pack(side="right", padx=5)
+        actions.pack(fill="x", expand=True, padx=5, pady=4)
         ttk.Button(actions, text="+ DODAJ", command=self._add_cut_row_dialog, style="Cut.Red.TButton").pack(side="left", padx=3)
         ttk.Button(actions, text="Edytuj", command=self._edit_selected_cut, style="Cut.TButton").pack(side="left", padx=3)
         ttk.Button(actions, text="Duplikuj", command=self._duplicate_selected_cut, style="Cut.TButton").pack(side="left", padx=3)
         ttk.Button(actions, text="Sortuj ↓", command=self._sort_cuts_longest_first, style="Cut.TButton").pack(side="left", padx=3)
         ttk.Button(actions, text="Wyczyść", command=self._clear_cuts, style="Cut.TButton").pack(side="left", padx=3)
         ttk.Button(actions, text="Usuń", command=self._delete_selected_cut, style="Cut.TButton").pack(side="left", padx=3)
+
+        self._toolbar_flows.append(_wrap_toolbar(actions))
 
         # Narzędzia CSV
         tools = ttk.Frame(parent, style="Cut.TFrame")
@@ -1422,9 +1629,12 @@ class CuttingFrame(ttk.Frame):
         ttk.Button(tools, text="Eksport CSV", command=self._export_cuts_csv, style="Cut.TButton").pack(side="left", padx=(0, 6))
         ttk.Label(
             tools,
-            text="CSV kolumny: material_id,length_mm,angle_left,angle_right,qty,label",
+            text="CSV: materiał, długość, kąty, ilość, opis i baza długości",
+            wraplength=320,
             style="Cut.Muted.TLabel",
         ).pack(side="left", padx=(8, 0))
+
+        self._toolbar_flows.append(_wrap_toolbar(tools))
 
         self.tree_cuts = ttk.Treeview(
             parent,
@@ -1443,6 +1653,7 @@ class CuttingFrame(ttk.Frame):
             "angle_r": "Kąt P",
             "qty": "Ilość",
             "label": "Opis",
+            "length_datum": "Baza długości",
         }
         widths = {
             "material": 170,
@@ -1450,41 +1661,45 @@ class CuttingFrame(ttk.Frame):
             "angle_l": 70,
             "angle_r": 70,
             "qty": 55,
-            "label": 180,
+            "label": 160,
+            "length_datum": 135,
         }
         for col in CUT_COLUMNS:
             self.tree_cuts.heading(col, text=labels[col])
             self.tree_cuts.column(col, width=widths[col], anchor="w")
 
-        helper = tk.Text(
-            parent,
-            height=7,
-            bg=PANEL_BG,
-            fg=MUTED,
-            insertbackground=TEXT,
-            relief="flat",
-            wrap="word",
-            font=("Consolas", 10),
-        )
-        helper.grid(row=3, column=0, sticky="ew", pady=(10, 0))
-        helper.insert(
-            "1.0",
-            "Legenda kątów:\n"
-            "  |1500 mm (1.5 m)|  = cięcie proste 0° / 0°\n"
-            "  /1500 mm (1.5 m)\\  = 45° / -45° — ukos jak romb/trapez\n\n"
-            "Na tym etapie długość = wymiar do odmierzenia na pile.\n"
-            "Piła: zakres -60° do 60°. Znak kąta oznacza stronę ukosu.",
-        )
-        helper.configure(state="disabled")
-
+        scroll_x = ttk.Scrollbar(parent, orient="horizontal", command=self.tree_cuts.xview)
+        scroll_x.grid(row=3, column=0, sticky="ew")
+        self.tree_cuts.configure(xscrollcommand=scroll_x.set)
+        self.part_angle_canvas = tk.Canvas(parent, height=74, width=1, bg=PANEL_BG, highlightthickness=0)
+        self.part_angle_canvas.grid(row=4, column=0, sticky="ew", pady=(5, 0))
+        self.part_angle_canvas.bind("<Configure>", self._refresh_part_angles)
+        self.tree_cuts.bind("<<TreeviewSelect>>", self._refresh_part_angles, add="+")
         self.tree_cuts.bind("<Double-1>", lambda _e: self._edit_selected_cut())
+
+    def _refresh_part_angles(self, _event=None):
+        picked = self.tree_cuts.selection()
+        values = self.tree_cuts.item(picked[0], "values") if picked else ()
+        if len(values) >= 4:
+            _draw_part_angles(self.part_angle_canvas, values[2], values[3], values[1])
+        else:
+            _draw_part_angles(self.part_angle_canvas)
 
     def _build_result_and_preview(self, parent) -> None:
         parent.columnconfigure(0, weight=1)
-        parent.rowconfigure(0, weight=1)
+        parent.rowconfigure(1, weight=1)
 
+        self._right_nav = ttk.Frame(parent, style="Cut.TFrame")
+        self._right_nav.grid(row=0, column=0, sticky="ew", pady=(0, 5))
+        self._right_nav.grid_remove()
+        self._compact_right = False
+        self._result_choice = 0
+        for i, label in enumerate(("Wynik", "Rysunek sztang", "Karta operatora")):
+            ttk.Button(self._right_nav, text=label, command=lambda idx=i: self._choose_result_pane(idx),
+                       style="Cut.TButton").pack(side="left")
+        self._toolbar_flows.append(_wrap_toolbar(self._right_nav))
         right_split = ttk.Panedwindow(parent, orient="vertical")
-        right_split.grid(row=0, column=0, sticky="nsew")
+        right_split.grid(row=1, column=0, sticky="nsew")
 
         result_pane = ttk.Frame(right_split, style="Cut.TFrame")
         preview_pane = ttk.Frame(right_split, style="Cut.TFrame")
@@ -1498,6 +1713,8 @@ class CuttingFrame(ttk.Frame):
         right_split.add(result_pane, weight=1)
         right_split.add(preview_pane, weight=2)
         right_split.add(operator_pane, weight=2)
+        self._result_split = right_split
+        self._result_panes = (result_pane, preview_pane, operator_pane)
 
         top = ttk.Frame(result_pane, style="Cut.Panel.TFrame")
         top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
@@ -1513,6 +1730,8 @@ class CuttingFrame(ttk.Frame):
         ).pack(side="right", padx=(6, 6))
         ttk.Button(top, text="Zapisz wynik", command=self._save_last_result, style="Cut.TButton").pack(side="right")
 
+        self._toolbar_flows.append(_wrap_toolbar(top))
+
         self.tree_result = ttk.Treeview(
             result_pane,
             columns=RESULT_COLUMNS,
@@ -1522,6 +1741,9 @@ class CuttingFrame(ttk.Frame):
             style="Cut.Treeview",
         )
         self.tree_result.grid(row=1, column=0, sticky="nsew")
+        scroll_x = ttk.Scrollbar(result_pane, orient="horizontal", command=self.tree_result.xview)
+        scroll_x.grid(row=2, column=0, sticky="ew")
+        self.tree_result.configure(xscrollcommand=scroll_x.set)
 
         labels = {
             "bar": "Sztanga",
@@ -1577,7 +1799,7 @@ class CuttingFrame(ttk.Frame):
             wrap="word",
             font=("Consolas", 10),
         )
-        self.txt_summary.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self.txt_summary.grid(row=3, column=0, sticky="ew", pady=(8, 0))
 
 
         operator_box = ttk.Frame(operator_pane, style="Cut.Panel.TFrame")
@@ -1587,34 +1809,15 @@ class CuttingFrame(ttk.Frame):
 
         operator_header = ttk.Frame(operator_box, style="Cut.Panel.TFrame")
         operator_header.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 0))
-        operator_header.columnconfigure(0, weight=1)
-
-        ttk.Label(
-            operator_header,
-            text="KARTA OPERATORA / MAPA CIĘCIA",
-            style="Cut.Subtitle.TLabel",
-        ).grid(row=0, column=0, sticky="w")
-
-        ttk.Button(
-            operator_header,
-            text="DUŻE OKNO",
-            command=self._open_operator_checklist_window,
-            style="Cut.Red.TButton",
-        ).grid(row=0, column=3, sticky="e", padx=(6, 0))
-
-        ttk.Button(
-            operator_header,
-            text="Eksport karty CSV",
-            command=self._export_operator_card_csv,
-            style="Cut.TButton",
-        ).grid(row=0, column=2, sticky="e", padx=(6, 0))
-
-        ttk.Button(
-            operator_header,
-            text="Eksport karty HTML",
-            command=self._export_operator_card_html,
-            style="Cut.TButton",
-        ).grid(row=0, column=1, sticky="e", padx=(6, 0))
+        ttk.Label(operator_header, text="KARTA OPERATORA / MAPA CIĘCIA", style="Cut.Subtitle.TLabel").pack(side="left")
+        for label, command, style in (
+            ("Duże okno", self._open_operator_checklist_window, "Cut.Red.TButton"),
+            ("Eksport karty CSV", self._export_operator_card_csv, "Cut.TButton"),
+            ("Eksport karty HTML", self._export_operator_card_html, "Cut.TButton"),
+            ("Podgląd na Android / Pi", self._export_nc_preview, "Cut.TButton"),
+        ):
+            ttk.Button(operator_header, text=label, command=command, style=style).pack(side="left")
+        self._toolbar_flows.append(_wrap_toolbar(operator_header))
 
         card_box = ttk.Frame(operator_box, style="Cut.TFrame")
         card_box.grid(row=1, column=0, sticky="nsew", padx=10, pady=10)
@@ -1714,55 +1917,58 @@ class CuttingFrame(ttk.Frame):
     def _build_footer(self) -> None:
         footer = ttk.Frame(self, style="Cut.TFrame")
         footer.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-        footer.columnconfigure(0, weight=1)
 
         self.var_stock_info = tk.StringVar(value="")
-        ttk.Label(footer, textvariable=self.var_stock_info, style="Cut.TLabel").pack(side="left")
+        ttk.Label(footer, textvariable=self.var_stock_info, wraplength=420, style="Cut.TLabel").pack(anchor="w")
+        button_bar = ttk.Frame(footer, style="Cut.TFrame")
+        button_bar.pack(fill="x")
 
         ttk.Button(
-            footer,
+            button_bar,
             text="Akceptuj kalkulację / zdejmij stan",
             command=self._accept_last_result,
             style="Cut.Red.TButton",
         ).pack(side="right", padx=(6, 0))
         ttk.Button(
-            footer,
+            button_bar,
             text="KARTA OPERATORA",
             command=self._open_operator_checklist_window,
             style="Cut.Red.TButton",
         ).pack(side="right", padx=(6, 0))
         ttk.Button(
-            footer,
+            button_bar,
             text="Etykiety CSV",
             command=self._export_labels_csv,
             style="Cut.TButton",
         ).pack(side="right", padx=(6, 0))
         ttk.Button(
-            footer,
+            button_bar,
             text="Raport HTML",
             command=self._export_html_report,
             style="Cut.TButton",
         ).pack(side="right", padx=(6, 0))
         ttk.Button(
-            footer,
+            button_bar,
             text="Eksport CNC CSV",
             command=self._export_cnc_csv,
             style="Cut.TButton",
         ).pack(side="right", padx=(6, 0))
 
         ttk.Button(
-            footer,
+            button_bar,
             text="Dodaj sztangę do stock_bars",
             command=self._add_stock_bar_dialog,
             style="Cut.Red.TButton",
         ).pack(side="right")
 
         ttk.Button(
-            footer,
+            button_bar,
             text="Odśwież stan",
             command=self._refresh_stock_info,
             style="Cut.TButton",
         ).pack(side="right", padx=(0, 6))
+
+        self._toolbar_flows.append(_wrap_toolbar(button_bar))
 
     def _insert_cut_row(
         self,
@@ -1772,6 +1978,7 @@ class CuttingFrame(ttk.Frame):
         angle_right: float,
         qty: int,
         label: str,
+        length_datum: str = "",
     ) -> None:
         self.tree_cuts.insert(
             "",
@@ -1783,6 +1990,7 @@ class CuttingFrame(ttk.Frame):
                 f"{clamp_saw_angle(float(angle_right)):g}",
                 str(int(qty)),
                 label,
+                length_datum_label(length_datum),
             ),
         )
         if material_id:
@@ -1879,6 +2087,8 @@ class CuttingFrame(ttk.Frame):
             style.configure("Cut.TButton", font=("Segoe UI", 10), padding=(10, 6))
             style.configure("Cut.Red.TButton", font=("Segoe UI", 10, "bold"), padding=(12, 7))
             style.configure("Cut.TLabel", font=("Segoe UI", 10))
+        for flow in self._toolbar_flows:
+            self.after_idle(flow)
 
     def _selected_material_id(self) -> str:
         sel = getattr(self, "tree_materials", None).selection() if hasattr(self, "tree_materials") else []
@@ -1978,6 +2188,7 @@ class CuttingFrame(ttk.Frame):
                         angle_right=validate_saw_angle(float(str(values[3]).replace(",", "."))),
                         qty=int(values[4]),
                         label=str(values[5]).strip(),
+                        length_datum=normalize_length_datum(values[6] if len(values) > 6 else ""),
                     )
                 )
             except Exception:
@@ -2033,6 +2244,9 @@ class CuttingFrame(ttk.Frame):
         self._last_result = result
         self._last_result_dict = result.to_dict()
         self._render_result(self._last_result_dict)
+        if self._compact_cutting:
+            self._choose_cutting_pane(1)
+            self._choose_result_pane(0)
         calc_id = self.var_job.get().strip() or f"KALK-{int(__import__('time').time())}"
         self._last_result_dict["status"] = "draft"
         self._last_result_dict["calculation_id"] = calc_id
@@ -2116,6 +2330,19 @@ class CuttingFrame(ttk.Frame):
             f"Odpad:                {format_mm(float(summary.get('total_waste_mm', 0) or 0))}",
             f"Wykorzystanie:        {summary.get('usage_percent', 0)}%",
         ]
+        profile = get_machine_profile(self._settings.get(MACHINE_SETTING))
+        if profile.saw_limits or profile.rotary:
+            lines.insert(2, f"Podgląd maszyny: {profile.label}")
+        if profile.rotary:
+            lines.insert(3, "Obrotnica: podgląd detali, bez sprawdzania skosów i generowania ścieżki.")
+        elif profile.saw_limits:
+            issues = list(machine_angle_issues(profile, data))
+            lines.insert(3, f"Kontrola kątów: {len(issues)} ostrzeżeń. To nie jest zatwierdzenie wykonalności.")
+            for bar_no, part_no, side, angle, status in issues[:8]:
+                problem = f"{angle}° poza zakresem" if status == "outside" else "nieprawidłowy kąt"
+                lines.append(f"Sztanga {bar_no} · detal {part_no} · {side}: {problem}.")
+            if len(issues) > 8:
+                lines.append("Pełna lista ostrzeżeń w podglądzie Android / Pi.")
         if missing:
             lines.append("")
             lines.append("BRAKI")
@@ -2343,6 +2570,7 @@ class CuttingFrame(ttk.Frame):
                         "angle_right": str(values[3]),
                         "qty": str(values[4]),
                         "label": str(values[5]) if len(values) > 5 else "",
+                        "length_datum": normalize_length_datum(values[6] if len(values) > 6 else ""),
                     }
                 )
             except Exception:
@@ -2370,7 +2598,7 @@ class CuttingFrame(ttk.Frame):
                     length_mm = parse_length_to_mm(str(length_raw))
                     a_l = validate_saw_angle(float(str(angle_l).replace(",", ".")))
                     a_r = validate_saw_angle(float(str(angle_r).replace(",", ".")))
-                    self._insert_cut_row(material_id, length_mm, a_l, a_r, int(qty), str(label))
+                    self._insert_cut_row(material_id, length_mm, a_l, a_r, int(qty), str(label), row.get("length_datum") or "")
                     imported += 1
         except Exception as exc:
             messagebox.showerror("Import CSV", f"Nie udało się zaimportować CSV:\n{exc}")
@@ -2393,7 +2621,7 @@ class CuttingFrame(ttk.Frame):
             with open(path, "w", encoding="utf-8-sig", newline="") as handle:
                 writer = csv.DictWriter(
                     handle,
-                    fieldnames=["material_id", "length_mm", "angle_left", "angle_right", "qty", "label"],
+                    fieldnames=["material_id", "length_mm", "angle_left", "angle_right", "qty", "label", "length_datum"],
                 )
                 writer.writeheader()
                 writer.writerows(rows)
@@ -2449,6 +2677,7 @@ class CuttingFrame(ttk.Frame):
             "angle_right": values[3],
             "qty": values[4],
             "label": values[5],
+            "length_datum": values[6] if len(values) > 6 else "",
         }
         dialog = _CutRowDialog(self, data)
         self.wait_window(dialog.win)
@@ -2462,9 +2691,11 @@ class CuttingFrame(ttk.Frame):
                     f'{dialog.result["angle_right"]:g}',
                     str(int(dialog.result["qty"])),
                     dialog.result["label"],
+                    length_datum_label(dialog.result["length_datum"]),
                 ),
             )
             self._remember_last_material(dialog.result["material_id"])
+            self._refresh_part_angles()
 
     def _add_cut_row_dialog(self) -> None:
         dialog = _CutRowDialog(self, {"material_id": self._selected_material_id()})
@@ -3350,7 +3581,7 @@ class _CutRowDialog:
         self.win.transient(parent.winfo_toplevel())
         self.win.grab_set()
         _apply_cutting_theme(self.win)
-        _setup_dialog_window(self.win, "620x430", (560, 380))
+        _setup_dialog_window(self.win, "620x510", (560, 480))
 
         self.parent = parent
         last_len = float(getattr(parent, "_last_cut_length_mm", DEFAULT_CUT_LENGTH_MM) or DEFAULT_CUT_LENGTH_MM)
@@ -3362,6 +3593,7 @@ class _CutRowDialog:
         self.v_angle_r = tk.StringVar(value=str(_fmt_num(row.get("angle_right", last_ang_r))))
         self.v_qty = tk.StringVar(value=str(row.get("qty", "1")))
         self.v_label = tk.StringVar(value=str(row.get("label", "")))
+        self.v_length_datum = tk.StringVar(value=length_datum_label(row.get("length_datum")))
 
         def _open_combobox_safely(combo: ttk.Combobox) -> None:
             """Bezpiecznie otwiera listę ttk.Combobox bez generowania eventów klawiatury.
@@ -3416,8 +3648,24 @@ class _CutRowDialog:
             ttk.Label(self.win, text=label, style="Cut.TLabel").grid(row=idx, column=0, padx=10, pady=6, sticky="w")
             ttk.Entry(self.win, textvariable=var, width=30, style="Cut.TEntry").grid(row=idx, column=1, padx=10, pady=6, sticky="ew")
 
+        datum_row = len(fields) + 1
+        ttk.Label(self.win, text="Baza długości", style="Cut.TLabel").grid(row=datum_row, column=0, padx=10, pady=6, sticky="w")
+        ttk.Combobox(self.win, textvariable=self.v_length_datum, values=tuple(LENGTH_DATUM_LABELS.values()),
+                     state="readonly").grid(row=datum_row, column=1, padx=10, pady=6, sticky="ew")
+
+        angle_preview = tk.Canvas(self.win, height=74, width=1, bg=PANEL_BG, highlightthickness=0)
+        angle_preview.grid(row=datum_row + 1, column=0, columnspan=2, padx=10, sticky="ew")
+
+        def refresh_angle_preview(*_args):
+            _draw_part_angles(angle_preview, self.v_angle_l.get().strip() or last_ang_l,
+                              self.v_angle_r.get().strip() or last_ang_r,
+                              f"{self.v_length.get().strip() or last_len} mm")
+        angle_preview.bind("<Configure>", refresh_angle_preview)
+        for variable in (self.v_angle_l, self.v_angle_r, self.v_length):
+            variable.trace_add("write", refresh_angle_preview)
+
         btns = ttk.Frame(self.win, style="Cut.TFrame")
-        btns.grid(row=len(fields) + 1, column=0, columnspan=2, pady=(10, 10))
+        btns.grid(row=datum_row + 2, column=0, columnspan=2, pady=(10, 10))
         ttk.Button(btns, text="OK", command=self._ok, style="Cut.Red.TButton").pack(side="left", padx=5)
         ttk.Button(btns, text="Anuluj", command=self.win.destroy, style="Cut.TButton").pack(side="left", padx=5)
         ttk.Label(
@@ -3428,7 +3676,7 @@ class _CutRowDialog:
             ),
             style="Cut.Muted.TLabel",
             wraplength=420,
-        ).grid(row=len(fields) + 2, column=0, columnspan=2, padx=10, pady=(0, 10), sticky="w")
+        ).grid(row=datum_row + 3, column=0, columnspan=2, padx=10, pady=(0, 10), sticky="w")
 
     def _ok(self) -> None:
         try:
@@ -3448,6 +3696,7 @@ class _CutRowDialog:
                 "angle_right": validate_saw_angle(float(angle_r_raw.replace(",", "."))) if angle_r_raw else last_ang_r,
                 "qty": int(self.v_qty.get()),
                 "label": self.v_label.get().strip(),
+                "length_datum": normalize_length_datum(self.v_length_datum.get()),
             }
         except Exception:
             messagebox.showerror("Rozkrój", "Sprawdź liczby w formularzu.")
