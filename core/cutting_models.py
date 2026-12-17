@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Literal
 
-from core.cutting_units import normalize_length_datum
+from core.cutting_units import normalize_length_datum, normalize_seam_edge
 
 
 SourceType = Literal["stock", "offcut"]
@@ -27,6 +27,7 @@ class CutItem:
     qty: int = 1
     label: str = ""
     length_datum: str = ""
+    seam_edge: str = ""
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "CutItem":
@@ -38,6 +39,7 @@ class CutItem:
             qty=int(data.get("qty", 1) or 1),
             label=str(data.get("label", "")).strip(),
             length_datum=normalize_length_datum(data.get("length_datum")),
+            seam_edge=normalize_seam_edge(data.get("seam_edge")),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -89,6 +91,7 @@ class PlannedCut:
     angle_right: float = 0.0
     label: str = ""
     length_datum: str = ""
+    seam_edge: str = ""
 
     @classmethod
     def from_item(cls, item: CutItem) -> "PlannedCut":
@@ -99,6 +102,7 @@ class PlannedCut:
             angle_right=item.angle_right,
             label=item.label,
             length_datum=normalize_length_datum(item.length_datum),
+            seam_edge=normalize_seam_edge(item.seam_edge),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -173,6 +177,7 @@ def expand_cut_items(items: List[CutItem]) -> List[CutItem]:
                     qty=1,
                     label=item.label,
                     length_datum=normalize_length_datum(item.length_datum),
+                    seam_edge=normalize_seam_edge(item.seam_edge),
                 )
             )
     expanded.sort(key=lambda x: x.length_mm, reverse=True)

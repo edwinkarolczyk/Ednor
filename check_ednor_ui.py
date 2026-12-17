@@ -120,7 +120,14 @@ def main():
             assert not dc.find_withtag("dimension_top") and dc.find_withtag("dimension_bottom")
             dialog.v_angle_r.set("-50")
             assert dc.find_withtag("dimension_top") and dc.find_withtag("dimension_bottom")
-            dialog.win.destroy()
+            assert dialog.v_seam_edge.get() == "Bez znaczenia"
+            x0, y, x1, _ = dc.coords("seam_pick_bottom")
+            dc.event_generate("<Button-1>", x=int((x0+x1)/2), y=int(y))
+            root.update()
+            assert dialog.v_seam_edge.get() == "Dolna krawędź na rysunku"
+            assert dc.find_withtag("seam_bottom") and dc.find_withtag("dimension_top")
+            dialog._ok()
+            assert dialog.result["seam_edge"] == "bottom" and dialog.result["length_datum"] == "short_edge"
             root.geometry("1440x900")
             root.update()
             assert not frame._compact_cutting and not frame._compact_right

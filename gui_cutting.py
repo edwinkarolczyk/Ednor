@@ -49,6 +49,9 @@ from core.cutting_storage import (
 )
 from core.cutting_units import (
     LENGTH_DATUM_LABELS,
+    SEAM_EDGE_LABELS,
+    normalize_seam_edge,
+    seam_edge_label,
     length_datum_label,
     normalize_length_datum,
     clamp_saw_angle,
@@ -80,7 +83,7 @@ def strategy_label_to_key(value: str) -> str:
 
 
 MAT_COLUMNS = ("display",)
-CUT_COLUMNS = ("material", "length", "angle_l", "angle_r", "qty", "label", "length_datum")
+CUT_COLUMNS = ("material", "length", "angle_l", "angle_r", "qty", "label", "length_datum", "seam_edge")
 RESULT_COLUMNS = ("bar", "source", "cuts", "waste", "usage")
 CALC_COLUMNS = ("id", "created", "status", "job", "bars", "usage")
 STOCK_COLUMNS = ("kind", "material", "length", "qty", "total_mb", "price", "value", "transport", "location")
@@ -209,6 +212,8 @@ def _pick_orientation_for_previous(prev_right_angle: Any, cut: Dict[str, Any]) -
         return dict(cut)
 
     normal = dict(cut)
+    if normalize_seam_edge(normal.get("seam_edge")):
+        return normal  # A drawing-side requirement must not trigger an unverified flip.
     if _angles_compatible(prev_right_angle, normal.get("angle_left", 0)):
         return normal
 
@@ -430,7 +435,7 @@ def _wrap_toolbar(frame):
     return flow
 
 
-def _draw_part_angles(canvas, left=None, right=None, length="", length_datum=""):
+def _draw_part_angles(canvas, left=None, right=None, length="", length_datum="", seam_edge="", *, pick_seam=False):
     """Draw the cut ends and the selected dimension reference; never a CNC path."""
     canvas.delete("all")
     width, height = canvas.winfo_width(), canvas.winfo_height()
@@ -461,6 +466,8 @@ def _draw_part_angles(canvas, left=None, right=None, length="", length_datum="")
                           fill="#252A36", outline=MUTED, tags="part_diagram")
     canvas.create_line(bottom[0], y1, top[0], y0, fill=RED_HOT, width=3, tags="angle_left")
     canvas.create_line(bottom[2], y1, top[2], y0, fill=RED_HOT, width=3, tags="angle_right")
+    canvas.create_line(*top, fill=MUTED, tags="seam_pick_top")
+    canvas.create_line(*bottom, fill=MUTED, tags="seam_pick_bottom")
     label = lambda angle: "0°" if angle == 0 else f"{angle:+g}°"
     canvas.create_text(xl, 10, text=f"L: {label(l)}", fill=TEXT)
     canvas.create_text(xr, 10, text=f"P: {label(r)}", fill=TEXT)
@@ -493,7 +500,15 @@ def _draw_part_angles(canvas, left=None, right=None, length="", length_datum="")
                                fill=YELLOW, tags="dimension_label")
     else:
         canvas.create_text(center, (y0 + y1) / 2, text=length, fill=TEXT)
-    canvas.create_text(center, height - 8, text="Schemat detalu · bez skali", fill=MUTED)
+    seam = normalize_seam_edge(seam_edge)
+    if seam:
+        edge, inset = (top, 5) if seam == "top" else (bottom, -5)
+        canvas.create_line(edge[0] + 8, edge[1] + inset, edge[2] - 8, edge[3] + inset,
+                           fill="#55E5FF", width=3, dash=(7, 4), tags=("seam_mark", f"seam_{seam}"))
+    legend = "Niebieska kreska: szew · schemat bez skali" if seam else "Schemat detalu · bez skali"
+    if pick_seam and not seam:
+        legend = "Kliknij górną lub dolną krawędź, żeby oznaczyć szew"
+    canvas.create_text(center, height - 8, text=legend, fill="#55E5FF" if seam else MUTED)
 
 
 def _make_tab_grid(tab: tk.Misc) -> None:
@@ -1472,6 +1487,8 @@ class CuttingFrame(ttk.Frame):
                 f"SZTANGA {bar_no}: {material} | {format_mm(bar_length)} | źródło: {source or '-'}"
             )
             lines.append(f"MAPA: {map_text}")
+            if any(normalize_seam_edge(cut.get("seam_edge")) for cut in bar.get("cuts", [])):
+                lines.append("Szew podano wg rysunku detalu. Mapa nie wyznacza ułożenia sztangi dla szwu.")
             if map_warnings:
                 lines.append("UWAGA: !!! oznacza niezgodne kąty sąsiednich detali — nie robić jako jedno wspólne cięcie.")
                 for warning in map_warnings:
@@ -1492,9 +1509,11 @@ class CuttingFrame(ttk.Frame):
                 oriented = oriented_cuts[local_step - 1] if local_step - 1 < len(oriented_cuts) else cut
                 flip_note = " | OBRÓĆ DETAL NA MAPIE" if oriented.get("_operator_flipped") else ""
                 label_txt = f" | {label}" if label else ""
+                seam = normalize_seam_edge(cut.get("seam_edge"))
+                seam_txt = f" | Szew: {seam_edge_label(seam)}" if seam else ""
                 lines.append(
                     f"{done_mark} {local_step:>2}. {length_mm:g} mm   {shape:<5}   "
-                    f"{angle_l:g}° / {angle_r:g}°{flip_note}{label_txt}"
+                    f"{angle_l:g}° / {angle_r:g}°{flip_note}{label_txt}{seam_txt}"
                 )
 
             lines.append(f"ODPAD: {format_mm(waste)}")
@@ -1675,7 +1694,7 @@ class CuttingFrame(ttk.Frame):
         ttk.Button(tools, text="Eksport CSV", command=self._export_cuts_csv, style="Cut.TButton").pack(side="left", padx=(0, 6))
         ttk.Label(
             tools,
-            text="CSV: materiał, długość, kąty, ilość, opis i baza długości",
+            text="CSV: materiał, długość, kąty, ilość, opis, baza i szew",
             wraplength=320,
             style="Cut.Muted.TLabel",
         ).pack(side="left", padx=(8, 0))
@@ -1700,6 +1719,7 @@ class CuttingFrame(ttk.Frame):
             "qty": "Ilość",
             "label": "Opis",
             "length_datum": "Baza długości",
+            "seam_edge": "Szew detalu",
         }
         widths = {
             "material": 170,
@@ -1709,6 +1729,7 @@ class CuttingFrame(ttk.Frame):
             "qty": 55,
             "label": 160,
             "length_datum": 135,
+            "seam_edge": 173,
         }
         for col in CUT_COLUMNS:
             self.tree_cuts.heading(col, text=labels[col])
@@ -1728,7 +1749,7 @@ class CuttingFrame(ttk.Frame):
         values = self.tree_cuts.item(picked[0], "values") if picked else ()
         if len(values) >= 4:
             _draw_part_angles(self.part_angle_canvas, values[2], values[3], values[1],
-                              values[6] if len(values) > 6 else "")
+                              values[6] if len(values) > 6 else "", values[7] if len(values) > 7 else "")
         else:
             _draw_part_angles(self.part_angle_canvas)
 
@@ -2036,6 +2057,7 @@ class CuttingFrame(ttk.Frame):
         qty: int,
         label: str,
         length_datum: str = "",
+        seam_edge: str = "",
     ) -> None:
         self.tree_cuts.insert(
             "",
@@ -2048,6 +2070,7 @@ class CuttingFrame(ttk.Frame):
                 str(int(qty)),
                 label,
                 length_datum_label(length_datum),
+                seam_edge_label(seam_edge),
             ),
         )
         if material_id:
@@ -2246,6 +2269,7 @@ class CuttingFrame(ttk.Frame):
                         qty=int(values[4]),
                         label=str(values[5]).strip(),
                         length_datum=normalize_length_datum(values[6] if len(values) > 6 else ""),
+                        seam_edge=normalize_seam_edge(values[7] if len(values) > 7 else ""),
                     )
                 )
             except Exception:
@@ -2494,6 +2518,8 @@ class CuttingFrame(ttk.Frame):
                 description = f"Sztanga {idx} · detal {part_no} · {length_txt} · L {angle_left} · P {angle_right}"
                 if datum:
                     description += f" · {length_datum_label(datum)}"
+                if normalize_seam_edge(cut.get("seam_edge")):
+                    description += f' · Szew: {seam_edge_label(cut.get("seam_edge"))}'
                 canvas.tag_bind(tag, "<Button-1>", lambda _event, msg=description: self.var_map_detail.set(msg))
 
             waste = float(bar.get("waste_mm", 0) or 0)
@@ -2583,6 +2609,7 @@ class CuttingFrame(ttk.Frame):
                         "qty": str(values[4]),
                         "label": str(values[5]) if len(values) > 5 else "",
                         "length_datum": normalize_length_datum(values[6] if len(values) > 6 else ""),
+                        "seam_edge": normalize_seam_edge(values[7] if len(values) > 7 else ""),
                     }
                 )
             except Exception:
@@ -2610,7 +2637,8 @@ class CuttingFrame(ttk.Frame):
                     length_mm = parse_length_to_mm(str(length_raw))
                     a_l = validate_saw_angle(float(str(angle_l).replace(",", ".")))
                     a_r = validate_saw_angle(float(str(angle_r).replace(",", ".")))
-                    self._insert_cut_row(material_id, length_mm, a_l, a_r, int(qty), str(label), row.get("length_datum") or "")
+                    self._insert_cut_row(material_id, length_mm, a_l, a_r, int(qty), str(label),
+                                         row.get("length_datum") or "", row.get("seam_edge") or "")
                     imported += 1
         except Exception as exc:
             messagebox.showerror("Import CSV", f"Nie udało się zaimportować CSV:\n{exc}")
@@ -2633,7 +2661,7 @@ class CuttingFrame(ttk.Frame):
             with open(path, "w", encoding="utf-8-sig", newline="") as handle:
                 writer = csv.DictWriter(
                     handle,
-                    fieldnames=["material_id", "length_mm", "angle_left", "angle_right", "qty", "label", "length_datum"],
+                    fieldnames=["material_id", "length_mm", "angle_left", "angle_right", "qty", "label", "length_datum", "seam_edge"],
                 )
                 writer.writeheader()
                 writer.writerows(rows)
@@ -2690,6 +2718,7 @@ class CuttingFrame(ttk.Frame):
             "qty": values[4],
             "label": values[5],
             "length_datum": values[6] if len(values) > 6 else "",
+            "seam_edge": values[7] if len(values) > 7 else "",
         }
         dialog = _CutRowDialog(self, data)
         self.wait_window(dialog.win)
@@ -2704,6 +2733,7 @@ class CuttingFrame(ttk.Frame):
                     str(int(dialog.result["qty"])),
                     dialog.result["label"],
                     length_datum_label(dialog.result["length_datum"]),
+                    seam_edge_label(dialog.result["seam_edge"]),
                 ),
             )
             self._remember_last_material(dialog.result["material_id"])
@@ -3593,7 +3623,7 @@ class _CutRowDialog:
         self.win.transient(parent.winfo_toplevel())
         self.win.grab_set()
         _apply_cutting_theme(self.win)
-        _setup_dialog_window(self.win, "620x535", (560, 500))
+        _setup_dialog_window(self.win, "620x565", (560, 520))
 
         self.parent = parent
         last_len = float(getattr(parent, "_last_cut_length_mm", DEFAULT_CUT_LENGTH_MM) or DEFAULT_CUT_LENGTH_MM)
@@ -3606,6 +3636,7 @@ class _CutRowDialog:
         self.v_qty = tk.StringVar(value=str(row.get("qty", "1")))
         self.v_label = tk.StringVar(value=str(row.get("label", "")))
         self.v_length_datum = tk.StringVar(value=length_datum_label(row.get("length_datum")))
+        self.v_seam_edge = tk.StringVar(value=seam_edge_label(row.get("seam_edge")))
 
         def _open_combobox_safely(combo: ttk.Combobox) -> None:
             """Bezpiecznie otwiera listę ttk.Combobox bez generowania eventów klawiatury.
@@ -3665,8 +3696,11 @@ class _CutRowDialog:
         ttk.Combobox(self.win, textvariable=self.v_length_datum, values=tuple(LENGTH_DATUM_LABELS.values()),
                      state="readonly").grid(row=datum_row, column=1, padx=10, pady=6, sticky="ew")
 
+        ttk.Label(self.win, text="Szew detalu", style="Cut.TLabel").grid(row=datum_row + 1, column=0, padx=10, pady=4, sticky="w")
+        ttk.Combobox(self.win, textvariable=self.v_seam_edge, values=tuple(SEAM_EDGE_LABELS.values()),
+                     state="readonly").grid(row=datum_row + 1, column=1, padx=10, pady=4, sticky="ew")
         angle_preview = tk.Canvas(self.win, height=96, width=1, bg=PANEL_BG, highlightthickness=0)
-        angle_preview.grid(row=datum_row + 1, column=0, columnspan=2, padx=10, sticky="ew")
+        angle_preview.grid(row=datum_row + 2, column=0, columnspan=2, padx=10, sticky="ew")
 
         def refresh_angle_preview(*_args):
             try:
@@ -3676,13 +3710,25 @@ class _CutRowDialog:
                 display_length = "—"
             _draw_part_angles(angle_preview, self.v_angle_l.get().strip() or last_ang_l,
                               self.v_angle_r.get().strip() or last_ang_r,
-                              display_length, self.v_length_datum.get())
+                              display_length, self.v_length_datum.get(), self.v_seam_edge.get(), pick_seam=True)
+
+        def select_seam(event):
+            for edge in ("top", "bottom"):
+                coords = angle_preview.coords(f"seam_pick_{edge}")
+                if coords:
+                    x0, y, x1, _ = coords
+                    if x0 - 4 <= event.x <= x1 + 4 and abs(event.y - y) <= 9:
+                        code = "" if normalize_seam_edge(self.v_seam_edge.get()) == edge else edge
+                        self.v_seam_edge.set(seam_edge_label(code))
+                        break
+
         angle_preview.bind("<Configure>", refresh_angle_preview)
-        for variable in (self.v_angle_l, self.v_angle_r, self.v_length, self.v_length_datum):
+        angle_preview.bind("<Button-1>", select_seam)
+        for variable in (self.v_angle_l, self.v_angle_r, self.v_length, self.v_length_datum, self.v_seam_edge):
             variable.trace_add("write", refresh_angle_preview)
 
         btns = ttk.Frame(self.win, style="Cut.TFrame")
-        btns.grid(row=datum_row + 2, column=0, columnspan=2, pady=(10, 10))
+        btns.grid(row=datum_row + 3, column=0, columnspan=2, pady=(10, 10))
         ttk.Button(btns, text="OK", command=self._ok, style="Cut.Red.TButton").pack(side="left", padx=5)
         ttk.Button(btns, text="Anuluj", command=self.win.destroy, style="Cut.TButton").pack(side="left", padx=5)
         ttk.Label(
@@ -3693,7 +3739,7 @@ class _CutRowDialog:
             ),
             style="Cut.Muted.TLabel",
             wraplength=420,
-        ).grid(row=datum_row + 3, column=0, columnspan=2, padx=10, pady=(0, 10), sticky="w")
+        ).grid(row=datum_row + 4, column=0, columnspan=2, padx=10, pady=(0, 10), sticky="w")
 
     def _ok(self) -> None:
         try:
@@ -3714,6 +3760,7 @@ class _CutRowDialog:
                 "qty": int(self.v_qty.get()),
                 "label": self.v_label.get().strip(),
                 "length_datum": normalize_length_datum(self.v_length_datum.get()),
+                "seam_edge": normalize_seam_edge(self.v_seam_edge.get()),
             }
         except Exception:
             messagebox.showerror("Rozkrój", "Sprawdź liczby w formularzu.")

@@ -29,6 +29,24 @@ def length_datum_label(value: object) -> str:
     return LENGTH_DATUM_LABELS[normalize_length_datum(value)]
 
 
+SEAM_EDGE_LABELS = {
+    "": "Bez znaczenia",
+    "top": "Górna krawędź na rysunku",
+    "bottom": "Dolna krawędź na rysunku",
+}
+
+
+def normalize_seam_edge(value: object) -> str:
+    raw = str(value or "").strip().casefold()
+    if raw in SEAM_EDGE_LABELS:
+        return raw
+    return next((code for code, label in SEAM_EDGE_LABELS.items() if label.casefold() == raw), "")
+
+
+def seam_edge_label(value: object) -> str:
+    return SEAM_EDGE_LABELS[normalize_seam_edge(value)]
+
+
 def mm_to_m(value_mm: float) -> float:
     return float(value_mm or 0) / MM_PER_M
 

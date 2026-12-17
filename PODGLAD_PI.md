@@ -42,7 +42,12 @@ do kolejnych eksportów HTML. Można go zmienić bez przeliczania zapisanych kal
   (np. +45°/+45° lub 0°/0°) od różnych kierunków lub kątów (np. +45°/+40°
   i +45°/−45°). Pierwszy przypadek to kandydat na wspólne cięcie, nie potwierdzenie.
 - Pozwala tymczasowo oznaczyć szew osobno dla każdej sztangi na przekroju
-  patrząc od strony podawania. Nie zapisuje tego do kartoteki ani nie planuje szwu wewnątrz detalu.
+  patrząc od strony podawania. Ten wybór jest niezależny od wymagania szwu zapisanego
+  w detalu i nie trafia do kartoteki.
+- W formularzu pozycji **Szew detalu** można oznaczyć górną lub dolną krawędź
+  na schemacie, klikając ją lub wybierając z listy. Domyślne „Bez znaczenia” nie
+  narzuca wyboru. To wymaganie trafia do kalkulacji, podglądu i listy CSV
+  (`seam_edge`), ale jeszcze nie zmienia kolejności ani ułożenia sztangi.
 - W edytorze pozycji wybierz **Baza długości** dla danego detalu: po długiej lub
   krótkiej stronie, w osi albo „Nie określono”. Baza trafia do kalkulacji, podglądu
   oraz eksportu/importu listy cięć CSV (opcjonalna kolumna `length_datum`);

@@ -4,7 +4,7 @@ from __future__ import annotations
 from html import escape
 from math import isfinite
 
-from core.cutting_units import length_datum_label, normalize_length_datum
+from core.cutting_units import length_datum_label, normalize_length_datum, normalize_seam_edge, seam_edge_label
 from core.cutting_machine_profiles import get_machine_profile
 
 SEAM_SIDES = ("Bez oznaczenia", "Góra", "Dół", "Lewa ścianka", "Prawa ścianka")
@@ -52,6 +52,8 @@ def render_nc_preview(job, groups, *, missing_count=0, machine_code=None):
         for part_no, cut in enumerate(cuts, 1):
             left, right = cut.get("angle_left"), cut.get("angle_right")
             label = e(cut.get("label")) or f"Detal {part_no}"
+            seam_edge = normalize_seam_edge(cut.get("seam_edge"))
+            seam_line = f'<p class="part-seam">Szew detalu: {seam_edge_label(seam_edge)}</p>' if seam_edge else ""
             datum = normalize_length_datum(cut.get("length_datum"))
             has_skos = any(_number(angle) not in (None, 0) for angle in (left, right))
             basis = (f'<p class="datum">Baza długości: {length_datum_label(datum)}</p>' if datum else
@@ -74,7 +76,7 @@ def render_nc_preview(job, groups, *, missing_count=0, machine_code=None):
                 css = "invalid" if kind == "outside" else kind
                 pieces.append(f'<li class="boundary {css}">{boundary}</li>')
             pieces.append(f'<li><article><h3>{part_no}. {label}</h3>'
-                          f'<strong>{_mm(cut.get("length_mm"))}</strong>{basis}<dl>'
+                          f'<strong>{_mm(cut.get("length_mm"))}</strong>{basis}{seam_line}<dl>'
                           f'<div><dt>Lewy koniec</dt>{angle_cell(left)}</div>'
                           f'<div><dt>Prawy koniec</dt>{angle_cell(right)}</div>'
                           '</dl></article></li>')
@@ -90,7 +92,7 @@ def render_nc_preview(job, groups, *, missing_count=0, machine_code=None):
                     '<rect x="7" y="6" width="38" height="30" rx="3"/>'
                     '<circle class="top" cx="26" cy="6" r="4"/><circle class="bottom" cx="26" cy="36" r="4"/>'
                     '<circle class="far" cx="7" cy="21" r="4"/><circle class="near" cx="45" cy="21" r="4"/></svg></div>'
-                    '<small>Lewa i prawa: patrząc od strony podawania. Nie sprawdza jeszcze szwu na detalu.</small>'
+                    '<small>Lewa i prawa: patrząc od strony podawania. Nie weryfikuje zgodności z wymaganiem szwu na detalu.</small>'
                     f'<ol>{"".join(pieces)}</ol></section>')
     if not bars:
         raise ValueError("Kalkulacja nie zawiera detali do pokazania.")
@@ -108,7 +110,7 @@ def render_nc_preview(job, groups, *, missing_count=0, machine_code=None):
         'article strong{font-size:1.75rem}dl{display:grid;grid-template-columns:repeat(2,1fr);margin:.5rem 0 0;gap:.45rem}'
         'dd{margin:0;font-size:1.25rem;font-weight:bold}dd small{display:block;font-size:.8rem;margin-top:.25rem}.boundary{padding:.15rem .65rem;font-size:.925rem}'
         '.missing{background:#562629;color:#ffe1e1;padding:.8rem;border-radius:8px}.candidate{color:#a1efc2}.separate{color:#ffd689}.invalid{color:#ffb4b4}'
-        '.seam{display:flex;align-items:center;gap:.5rem;margin:.25rem 0}'
+        '.part-seam{color:#55e5ff}.seam{display:flex;align-items:center;gap:.5rem;margin:.25rem 0}'
         'select{min-height:44px;font:inherit;max-width:78%;border-radius:8px;padding:.25rem}'
         'svg{width:3.25rem;height:2.625rem}svg rect{fill:none;stroke:#aab8c9;stroke-width:2}'
         'svg circle{display:none;fill:#ffd689}'

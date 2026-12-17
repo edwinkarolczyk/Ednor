@@ -9,7 +9,7 @@ from core.cutting_models import CutItem, StockBar
 from core.cutting_preview_geometry import strip_outlines
 from core.cutting_machine_profiles import MACHINE_SETTING, get_machine_profile, machine_angle_issues
 from core.cutting_optimizer import optimize_cutting
-from gui_cutting import CuttingFrame
+from gui_cutting import CuttingFrame, _pick_orientation_for_previous
 
 
 class NcPreviewTests(unittest.TestCase):
@@ -88,8 +88,8 @@ class NcPreviewTests(unittest.TestCase):
             imported = Path(tmp, "import.csv")
             exported = Path(tmp, "export.csv")
             imported.write_text(
-                "material_id,length_mm,angle_left,angle_right,qty,label,length_datum\n"
-                "P,742,0,45,2,Pierwszy,long_edge\nP,650,45,0,1,Drugi,short_edge\n"
+                "material_id,length_mm,angle_left,angle_right,qty,label,length_datum,seam_edge\n"
+                "P,742,0,45,2,Pierwszy,long_edge,top\nP,650,45,0,1,Drugi,short_edge,bottom\n"
                 "P,500,40,0,1,Starszy\n", encoding="utf-8"
             )
             with patch("gui_cutting.update_cutting_setting"), patch("gui_cutting.messagebox.showinfo"), \
@@ -99,14 +99,17 @@ class NcPreviewTests(unittest.TestCase):
                 CuttingFrame._import_cuts_csv(frame)
                 CuttingFrame._export_cuts_csv(frame)
                 error.assert_not_called()
-            self.assertIn("Drugi,short_edge", exported.read_text(encoding="utf-8-sig"))
+            self.assertIn("Drugi,short_edge,bottom", exported.read_text(encoding="utf-8-sig"))
             self.assertIn("Starszy,", exported.read_text(encoding="utf-8-sig"))
         items = CuttingFrame._read_cut_items(frame)
         self.assertEqual([x.length_datum for x in items], ["long_edge", "short_edge", ""])
         self.assertEqual([x.length_mm for x in items], [742, 650, 500])
+        self.assertEqual([x.seam_edge for x in items], ["top", "bottom", ""])
         self.assertEqual(CutItem.from_dict(items[0].to_dict()).length_datum, "long_edge")
         old = CutItem.from_dict({"material_id": "P", "length_mm": 500})
         self.assertEqual(old.length_datum, "")
+        self.assertEqual(old.seam_edge, "")
+        self.assertEqual(CutItem.from_dict(items[0].to_dict()).seam_edge, "top")
         result = optimize_cutting(job_id="Bazy", items=items, stock_bars=[StockBar("P", 6000)]).to_dict()
         cuts = result["bars_used"][0]["cuts"]
         self.assertEqual([cut["length_datum"] for cut in cuts], ["long_edge", "long_edge", "short_edge", ""])
@@ -114,6 +117,12 @@ class NcPreviewTests(unittest.TestCase):
         self.assertEqual(rendered.count("Baza długości: Po długiej stronie"), 2)
         self.assertIn("Baza długości: Po krótkiej stronie", rendered)
         self.assertIn("Skos: nie określono bazy długości.", rendered)
+        self.assertEqual([cut["seam_edge"] for cut in cuts], ["top", "top", "bottom", ""])
+        self.assertEqual(rendered.count("Szew detalu: Górna krawędź na rysunku"), 2)
+        self.assertIn("Szew detalu: Dolna krawędź na rysunku", rendered)
+        unsecured = {"angle_left": 0, "angle_right": 45}
+        self.assertTrue(_pick_orientation_for_previous(45, unsecured)["_operator_flipped"])
+        self.assertFalse(_pick_orientation_for_previous(45, {**unsecured, "seam_edge": "top"}).get("_operator_flipped"))
 
     def test_asymmetric_limits_and_rotary_not_interchangeable(self):
         for code, within, outside in (
