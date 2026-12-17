@@ -10,6 +10,7 @@ from core.cutting_preview_geometry import strip_outlines
 from core.cutting_machine_profiles import MACHINE_SETTING, get_machine_profile, machine_angle_issues
 from core.cutting_optimizer import optimize_cutting
 from gui_cutting import CuttingFrame, _pick_orientation_for_previous
+from check_ednor_core import _patch_portable_root
 
 
 class NcPreviewTests(unittest.TestCase):
@@ -181,6 +182,38 @@ class NcPreviewTests(unittest.TestCase):
         self.assertIn("nie wylicza ścieżki palnika", rotary)
         self.assertNotIn("Poza zakresem wybranej piły", rotary)
         self.assertNotIn("Możliwe wspólne cięcie", rotary)
+
+    def test_stock_meterage_is_not_one_bar_and_correction_preserves_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            import core.ednor_paths as paths
+            with patch.object(paths, "app_base_dir"):
+                _patch_portable_root(Path(tmp))
+                stock_id = "profil_40x30x2"
+                tr = storage.save_transport({"lines": [{"material_id": stock_id,
+                                                        "bar_length_mm": 6000, "qty": 6, "price_per_m": 44}]})
+                original = storage.load_cutting_stock_raw()["bars"][0]
+                self.assertEqual((original["length_mm"], original["qty"]), (6000, 6))
+                items = [CutItem(stock_id, 500, qty=4)]
+                args = dict(job_id="Próba", items=items, saw_kerf_mm=2.5)
+                good = optimize_cutting(stock_bars=storage.load_stock_bars(), **args).to_dict()
+                self.assertEqual(good["bars_used"][0]["bar_length_mm"], 6000)
+                self.assertEqual(good["bars_used"][0]["waste_mm"], 3992.5)
+
+                # Represents an incorrectly saved total in a single-bar field.
+                bad = dict(original, length_mm=36000, qty=1)
+                spent = dict(original, id="empty", length_mm=12000, qty=0)
+                storage.save_cutting_stock_raw({"bars": [bad, spent], "offs": []})
+                self.assertEqual([(bar.length_mm, bar.qty) for bar in storage.load_stock_bars()], [(36000, 1)])
+                with self.assertRaises(ValueError):
+                    storage.correct_full_stock_bar(bad, 5000)
+                self.assertEqual(storage.load_cutting_stock_raw()["bars"][0], bad)
+                self.assertEqual(storage.correct_full_stock_bar(bad, 6000), 6)
+                repaired = storage.load_cutting_stock_raw()["bars"][0]
+                self.assertEqual(repaired, original)
+                self.assertEqual(storage.load_transports_raw()["transports"][0], tr)
+                self.assertEqual(optimize_cutting(stock_bars=storage.load_stock_bars(), **args).to_dict(), good)
+                with self.assertRaises(ValueError):
+                    storage.correct_full_stock_bar(bad, 6000)
 
     def test_empty_result_is_not_exported(self):
         with self.assertRaises(ValueError):

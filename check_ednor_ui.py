@@ -1,10 +1,14 @@
 """Desktop smoke check. Run with a display, e.g. python check_ednor_ui.py."""
 from pathlib import Path
+import os
+from unittest.mock import patch
 from tempfile import TemporaryDirectory
 import tkinter as tk
 
 from check_ednor_core import _patch_portable_root
 from gui_cutting import CuttingFrame, _CutRowDialog
+from core.cutting_storage import add_stock_bar, load_cutting_stock_raw, load_stock_bars
+from core.cutting_models import CutItem
 
 
 def assert_visible(widget, root):
@@ -26,6 +30,8 @@ def main():
         _patch_portable_root(Path(tmp))
         root = tk.Tk()
         try:
+            if os.environ.get('EDNOR_TK_SCALING'):
+                root.tk.call('tk', 'scaling', float(os.environ['EDNOR_TK_SCALING']))
             frame = CuttingFrame(root)
             frame.pack(fill="both", expand=True)
             frame._select_tab_by_text("Rozkrój")
@@ -33,6 +39,11 @@ def main():
             root.update()
             assert frame._compact_cutting and frame._compact_right
             frame._choose_cutting_pane(0)
+            root.update()
+            for button in frame._cut_actions.winfo_children():
+                assert_visible(button, root)
+                bottom = button.winfo_rooty() + button.winfo_height()
+                assert bottom <= frame._cut_csv_tools.winfo_rooty(), (str(button), bottom)
             frame._insert_cut_row("profil_40x30x2", 1500, 45, 0, 2, "Test")
             iid = frame.tree_cuts.get_children()[0]
             frame.tree_cuts.selection_set(iid)
@@ -133,7 +144,23 @@ def main():
             assert not frame._compact_cutting and not frame._compact_right
             assert len(frame._cutting_split.panes()) == 2 and len(frame._result_split.panes()) == 3
             assert frame.tree_cuts.selection() == (iid,)
-            print("Ednor UI: 780/900/1440 px, zawijanie, panele i rysunek kąta działają.")
+            stock_id = "profil_40x30x2"
+            add_stock_bar(material_id=stock_id, length_mm=36000, qty=1)
+            frame._refresh_materials()
+            with patch("gui_cutting.messagebox.askyesno", return_value=False) as confirm:
+                assert not frame._check_long_stock(load_stock_bars(), [CutItem(stock_id, 500, qty=4)])
+                assert "6 × 6000 mm" in confirm.call_args.args[1]
+            assert frame.tabs.tab(frame.tabs.select(), "text") == "Magazyn"
+            assert frame.tree_stock.selection()
+            with patch("gui_cutting.simpledialog.askstring", return_value="6000"), \
+                 patch("gui_cutting.messagebox.askyesno", return_value=True), \
+                 patch("gui_cutting.messagebox.showinfo"), \
+                 patch("gui_cutting.messagebox.showerror") as errors:
+                frame._correct_stock_geometry()
+                errors.assert_not_called()
+            row = load_cutting_stock_raw()["bars"][0]
+            assert (row["length_mm"], row["qty"]) == (6000, 6)
+            print("Ednor UI: 780/900/1440 px, paski akcji, rysunki i korekta metrażu działają.")
         finally:
             root.destroy()
 

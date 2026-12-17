@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from math import isfinite
 import os
 import shutil
 import traceback
@@ -577,6 +578,53 @@ def add_stock_bar(
         }
     )
     return save_cutting_stock_raw(data)
+
+
+def stock_split_qty(row: Dict[str, Any], one_length_mm: float) -> int:
+    """Reclassify total meterage only when it divides into whole physical bars."""
+    original_length = float(row.get("length_mm", row.get("dlugosc_mm", 0)) or 0)
+    original_qty = int(row.get("qty", row.get("ilosc", 0)) or 0)
+    if not isfinite(one_length_mm) or not isfinite(original_length) or one_length_mm <= 0 or original_qty <= 0:
+        raise ValueError("Podaj poprawną długość jednej sztangi i wybierz dodatni stan.")
+    total = original_length * original_qty
+    if not isfinite(total) or one_length_mm >= original_length:
+        raise ValueError("Długość nowej sztangi musi być mniejsza od zapisanej.")
+    qty = round(total / one_length_mm)
+    if qty <= original_qty or abs(qty * one_length_mm - total) > 0.001:
+        raise ValueError("Łączna długość nie dzieli się na całe sztangi o podanej długości.")
+    return qty
+
+
+def correct_full_stock_bar(expected: Dict[str, Any], one_length_mm: float) -> int:
+    """Repair only a confirmed complete-stock row, without creating or losing meterage."""
+    rid = str(expected.get("id") or "")
+    if not rid:
+        raise ValueError("Ta pozycja nie ma identyfikatora; nie można jej bezpiecznie skorygować.")
+    stock = load_cutting_stock_raw()
+    matches = [row for row in stock["bars"] if isinstance(row, dict) and str(row.get("id") or "") == rid]
+    if len(matches) != 1 or matches[0] != expected:
+        raise ValueError("Stan tej pozycji się zmienił. Odśwież Magazyn i wybierz ją ponownie.")
+    row = matches[0]
+    qty = stock_split_qty(row, one_length_mm)
+    row["length_mm"], row["qty"] = one_length_mm, qty
+    if "ilosc" in row:
+        row["ilosc"] = qty
+    if "dlugosc_mm" in row:
+        row["dlugosc_mm"] = one_length_mm
+    if "bar_length_mm" in row:
+        row["bar_length_mm"] = one_length_mm
+    save_cutting_stock_raw(stock)
+    try:
+        log_stock_move({
+            "type": "stock_geometry_correction", "stock_row_id": rid,
+            "material_id": row.get("material_id"), "transport_id": row.get("transport_id"),
+            "before_length_mm": expected.get("length_mm", expected.get("dlugosc_mm")),
+            "before_qty": expected.get("qty", expected.get("ilosc")),
+            "after_length_mm": one_length_mm, "after_qty": qty,
+        })
+    except OSError as exc:
+        log_diagnostic("Nie udało się zapisać historii korekty sztangi", exc)
+    return qty
 
 
 def log_stock_move(payload: Dict[str, Any]) -> str:

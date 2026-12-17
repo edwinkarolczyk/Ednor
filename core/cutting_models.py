@@ -72,7 +72,7 @@ class StockBar:
         return cls(
             material_id=material_id,
             length_mm=float(length or 0),
-            qty=int(qty or 1),
+            qty=int(qty) if qty not in (None, '') else 1,
             source=source,
             id=str(data.get("id", "")).strip(),
             name=name,

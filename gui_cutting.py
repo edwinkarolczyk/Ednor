@@ -26,6 +26,8 @@ from core.cutting_storage import (
     accept_cutting_calculation,
     add_remnant,
     add_stock_bar,
+    correct_full_stock_bar,
+    stock_split_qty,
     get_cutting_debug_paths,
     list_cutting_calculations,
     load_cutting_calculation,
@@ -371,13 +373,15 @@ def _apply_cutting_theme(root: tk.Misc) -> None:
         "Cut.TNotebook.Tab",
         background=PANEL_2,
         foreground=TEXT,
-        padding=(16, 8),
+        padding=(11, 6),
         font=("Segoe UI", 10, "bold"),
     )
     style.map(
         "Cut.TNotebook.Tab",
         background=[("selected", RED), ("active", PANEL_BG)],
         foreground=[("selected", TEXT), ("active", TEXT)],
+        expand=[("selected", (0, 0, 0, 0))],
+        padding=[("selected", (11, 6)), ("!selected", (11, 6))],
     )
 
 
@@ -683,16 +687,28 @@ class CuttingFrame(ttk.Frame):
         self._cutting_split = main
         self._cutting_panes = (left, right)
 
+        left.rowconfigure(0, weight=0)
+        left.rowconfigure(1, weight=1)
+        self._left_nav = ttk.Frame(left, style="Cut.TFrame")
+        self._left_nav.grid(row=0, column=0, sticky="ew", pady=(0, 5))
+        self._left_nav.grid_remove()
+        self._compact_left = False
+        self._left_choice = 0
+        for i, label in enumerate(("Lista cięć", "Zapisane kalkulacje")):
+            ttk.Button(self._left_nav, text=label, command=lambda idx=i: self._choose_left_pane(idx),
+                       style="Cut.TButton").pack(side="left")
+        self._toolbar_flows.append(_wrap_toolbar(self._left_nav))
         left_split = ttk.Panedwindow(left, orient="vertical")
-        left_split.grid(row=0, column=0, sticky="nsew")
+        left_split.grid(row=1, column=0, sticky="nsew")
         left_top = ttk.Frame(left_split, style="Cut.TFrame")
         left_bottom = ttk.Frame(left_split, style="Cut.TFrame")
         left_top.columnconfigure(0, weight=1)
-        left_top.rowconfigure(0, weight=1)
+        left_top.rowconfigure(0, weight=0)
         left_bottom.columnconfigure(0, weight=1)
-        left_bottom.rowconfigure(0, weight=1)
+        left_bottom.rowconfigure(0, weight=0)
         left_split.add(left_top, weight=4)
         left_split.add(left_bottom, weight=1)
+        self._left_split, self._left_panes = left_split, (left_top, left_bottom)
 
         self._build_cut_list(left_top)
         self._build_calculations(left_bottom)
@@ -718,9 +734,18 @@ class CuttingFrame(ttk.Frame):
             else:
                 self._compact_nav.grid_remove()
             self._choose_cutting_pane(self._main_choice)
+        compact_left = height < 850 or compact
+        if self._compact_left != compact_left:
+            self._compact_left = compact_left
+            if compact_left:
+                self._left_nav.grid()
+            else:
+                self._left_nav.grid_remove()
+            self._choose_left_pane(self._left_choice)
         compact_right = height < 760 or compact
         if self._compact_right != compact_right:
             self._compact_right = compact_right
+            self.txt_summary.configure(height=3 if compact_right else 5)
             if compact_right:
                 self._right_nav.grid()
             else:
@@ -741,6 +766,11 @@ class CuttingFrame(ttk.Frame):
         self._main_choice = index
         panes = (self._cutting_panes[index],) if self._compact_cutting else self._cutting_panes
         self._show_panes(self._cutting_split, panes, (2, 3))
+
+    def _choose_left_pane(self, index):
+        self._left_choice = index
+        panes = (self._left_panes[index],) if self._compact_left else self._left_panes
+        self._show_panes(self._left_split, panes, (4, 1))
 
     def _choose_result_pane(self, index):
         self._result_choice = index
@@ -848,6 +878,7 @@ class CuttingFrame(ttk.Frame):
         ttk.Label(top, text="Magazyn", style="Cut.Subtitle.TLabel").pack(side="left", padx=10, pady=8)
         ttk.Button(top, text="+ DODAJ STAN", command=self._add_stock_dialog, style="Cut.TButton").pack(side="right", padx=(6, 8))
         ttk.Button(top, text="+ DODAJ ODPAD", command=self._add_remnant_dialog, style="Cut.TButton").pack(side="right", padx=(6, 6))
+        ttk.Button(top, text="Rozdziel zapisany metraż", command=self._correct_stock_geometry, style="Cut.TButton").pack(side="right")
         ttk.Button(
             top,
             text="Odśwież",
@@ -855,6 +886,7 @@ class CuttingFrame(ttk.Frame):
             style="Cut.TButton",
         ).pack(side="right")
 
+        self._toolbar_flows.append(_wrap_toolbar(top))
         self.lbl_stock_summary = ttk.Label(
             parent,
             text="Stan magazynu: -",
@@ -875,8 +907,8 @@ class CuttingFrame(ttk.Frame):
         labels = {
             "kind": "Typ",
             "material": "Surowiec",
-            "length": "Długość",
-            "qty": "Ilość",
+            "length": "Długość 1 szt.",
+            "qty": "Sztuk",
             "total_mb": "Razem mb",
             "price": "Cena/mb",
             "value": "Wartość N/B",
@@ -900,6 +932,7 @@ class CuttingFrame(ttk.Frame):
 
         self.tree_stock.tag_configure("bar", foreground=TEXT)
         self.tree_stock.tag_configure("offcut", foreground=YELLOW)
+        self.tree_stock.tag_configure("check_length", foreground="#ffc65a")
 
     def _stock_material_name(self, material_id: str) -> str:
         material_id = str(material_id or "").strip()
@@ -950,6 +983,7 @@ class CuttingFrame(ttk.Frame):
             self.tree_stock.delete(iid)
 
         stock = load_cutting_stock_raw()
+        self._stock_display_rows = {}
         total_mb = 0.0
         total_net = 0.0
         total_gross = 0.0
@@ -986,18 +1020,92 @@ class CuttingFrame(ttk.Frame):
                 total_net += net
                 total_gross += gross
                 iid = f"{bucket_name}_{idx}_{str(row.get('id') or '')}"
+                self._stock_display_rows[iid] = (bucket_name, dict(row))
+                flagged = kind == "bar" and self._suggest_stock_length(
+                    str(row.get("material_id") or ""), row.get("length_mm"), qty
+                )
                 self.tree_stock.insert(
-                    "",
-                    "end",
-                    iid=iid,
+                    "", "end", iid=iid,
                     values=self._stock_row_values(row, kind),
-                    tags=(kind,),
+                    tags=("check_length",) if flagged else (kind,),
                 )
 
         if hasattr(self, "lbl_stock_summary"):
             self.lbl_stock_summary.configure(
                 text=f"Stan magazynu: {total_mb:g} mb | wartość netto {total_net:.2f} zł | brutto {total_gross:.2f} zł"
             )
+
+    def _suggest_stock_length(self, material_id, length_mm, qty):
+        try:
+            row = self._get_material_row(material_id) or {}
+            standard = float(row.get("domyslna_dlugosc_mm") or self._settings.get("default_bar_length_mm") or 6000)
+            length = float(length_mm)
+            if int(qty) != 1 or not isfinite(standard) or not isfinite(length) or standard <= 0 or length < 2 * standard:
+                return None
+            if abs(length - round(length / standard) * standard) <= .001:
+                return standard
+        except (ValueError, TypeError, OverflowError):
+            pass
+        return None
+
+    def _correct_stock_geometry(self):
+        selected = self.tree_stock.selection()
+        current = self._stock_display_rows.get(selected[0]) if selected else None
+        if not current or current[0] != "bars":
+            messagebox.showwarning("Magazyn", "Zaznacz błędny wpis pełnej sztangi, nie odpad.", parent=self)
+            return
+        row = current[1]
+        one = self._suggest_stock_length(row.get("material_id"), row.get("length_mm"), row.get("qty"))
+        raw = simpledialog.askstring("Rozdziel zapisany metraż",
+            "Podaj zmierzoną długość jednej fizycznej sztangi [mm]. Łączny metraż zostanie bez zmian.",
+            initialvalue=f"{one:g}" if one else "", parent=self)
+        if raw is None:
+            return
+        try:
+            corrected_length = parse_length_to_mm(raw)
+            corrected_qty = stock_split_qty(row, corrected_length)
+            old_length = float(row.get("length_mm", row.get("dlugosc_mm")))
+            old_qty = int(row.get("qty", row.get("ilosc")))
+            question = (f"Zmień {old_qty} × {old_length:g} mm na {corrected_qty} × {corrected_length:g} mm?\n"
+                        f"Razem nadal {old_qty * old_length / 1000:g} mb. Historia transportu się nie zmieni.")
+            if not messagebox.askyesno("Potwierdź korektę", question, parent=self):
+                return
+            correct_full_stock_bar(row, corrected_length)
+        except (ValueError, OSError, TypeError, OverflowError) as exc:
+            messagebox.showerror("Magazyn", str(exc), parent=self)
+            return
+        self._refresh_materials()
+        self._refresh_stock_info()
+        messagebox.showinfo("Magazyn", "Zapisano korektę. Kliknij ponownie OBLICZ w Rozkroju.", parent=self)
+
+    def _check_long_stock(self, stock, items):
+        materials = {item.material_id for item in items}
+        suspects = []
+        for bar in stock:
+            if bar.source != "stock" or bar.material_id not in materials:
+                continue
+            one = self._suggest_stock_length(bar.material_id, bar.length_mm, bar.qty)
+            if one is not None:
+                suspects.append((bar, one))
+        if not suspects:
+            return True
+        example = "\n".join(f"{bar.material_id}: 1 × {bar.length_mm:g} mm, możliwe {round(bar.length_mm / one)} × {one:g} mm"
+                            for bar, one in suspects[:5])
+        question = ("Sprawdź, czy to nie łączny metraż wpisany jako długość jednej sztangi:\n\n"
+                    f"{example}\n\n"
+                    "Czy to rzeczywiście pojedyncze sztangi zapisanej długości?\n"
+                    "Nie → przejdź do Magazynu i użyj „Rozdziel zapisany metraż”.")
+        if messagebox.askyesno("Sprawdź długość sztang", question, default="no", parent=self):
+            return True
+        self._select_tab_by_text("Magazyn")
+        target = suspects[0][0].id
+        if target:
+            for iid, (_, row) in self._stock_display_rows.items():
+                if row.get("id") == target:
+                    self.tree_stock.selection_set(iid)
+                    self.tree_stock.see(iid)
+                    break
+        return False
 
     def _build_transports_tab(self, parent) -> None:
         top = ttk.Frame(parent, style="Cut.Panel.TFrame")
@@ -1352,33 +1460,11 @@ class CuttingFrame(ttk.Frame):
 
 
     def _add_stock_dialog(self):
-        sel = self.tree_materials.selection()
-        if not sel:
+        material_id = self._selected_material_id()
+        if not material_id:
             messagebox.showwarning("Magazyn", "Wybierz surowiec")
             return
-
-        material_id = sel[0]
-
-        val = simpledialog.askstring(
-            "Dodaj stan magazynowy",
-            "Podaj długość w mm (np. 6000)\nIlość po spacji (np. 6000 4):",
-            initialvalue="6000",
-        )
-        if not val:
-            return
-
-        try:
-            parts = str(val).strip().split()
-            length_mm = parse_length_to_mm(parts[0])
-            qty = int(parts[1]) if len(parts) > 1 else 1
-            add_stock_bar(material_id=material_id, length_mm=length_mm, qty=qty)
-        except Exception as e:
-            messagebox.showerror("Błąd", str(e))
-            return
-
-        self._refresh_materials()
-        self._refresh_stock_info()
-        self._refresh_stock_table_if_exists()
+        self._add_stock_bar_dialog(material_id)
 
     def _add_remnant_dialog(self):
         sel = self.tree_materials.selection()
@@ -1673,11 +1759,14 @@ class CuttingFrame(ttk.Frame):
 
         top = ttk.Frame(parent, style="Cut.Panel.TFrame")
         top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        ttk.Label(top, text="Lista do cięcia", style="Cut.Subtitle.TLabel").pack(side="left", padx=10, pady=8)
+        top.columnconfigure(0, weight=1)
+        ttk.Label(top, text="Lista do cięcia", style="Cut.Subtitle.TLabel").grid(row=0, column=0, sticky="w", padx=10, pady=(4, 2))
 
-        # Przyciski akcji - bardziej przejrzysty układ
+        # Własny wiersz oddziela zawijane przyciski od paska CSV.
         actions = ttk.Frame(top, style="Cut.TFrame")
-        actions.pack(fill="x", expand=True, padx=5, pady=4)
+        actions.grid(row=1, column=0, sticky="ew", padx=5, pady=(2, 4))
+        self._cut_actions = actions
+        top.bind("<Configure>", lambda _event: actions.after_idle(self._fit_cut_actions), add="+")
         ttk.Button(actions, text="+ DODAJ", command=self._add_cut_row_dialog, style="Cut.Red.TButton").pack(side="left", padx=3)
         ttk.Button(actions, text="Edytuj", command=self._edit_selected_cut, style="Cut.TButton").pack(side="left", padx=3)
         ttk.Button(actions, text="Duplikuj", command=self._duplicate_selected_cut, style="Cut.TButton").pack(side="left", padx=3)
@@ -1685,11 +1774,13 @@ class CuttingFrame(ttk.Frame):
         ttk.Button(actions, text="Wyczyść", command=self._clear_cuts, style="Cut.TButton").pack(side="left", padx=3)
         ttk.Button(actions, text="Usuń", command=self._delete_selected_cut, style="Cut.TButton").pack(side="left", padx=3)
 
-        self._toolbar_flows.append(_wrap_toolbar(actions))
+        self._fit_cut_actions = _wrap_toolbar(actions)
+        self._toolbar_flows.append(self._fit_cut_actions)
 
         # Narzędzia CSV
         tools = ttk.Frame(parent, style="Cut.TFrame")
         tools.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        self._cut_csv_tools = tools
         ttk.Button(tools, text="Import CSV", command=self._import_cuts_csv, style="Cut.TButton").pack(side="left", padx=(0, 6))
         ttk.Button(tools, text="Eksport CSV", command=self._export_cuts_csv, style="Cut.TButton").pack(side="left", padx=(0, 6))
         ttk.Label(
@@ -1706,7 +1797,7 @@ class CuttingFrame(ttk.Frame):
             columns=CUT_COLUMNS,
             show="headings",
             selectmode="browse",
-            height=14,
+            height=7,
             style="Cut.Treeview",
         )
         self.tree_cuts.grid(row=2, column=0, sticky="nsew")
@@ -1775,9 +1866,9 @@ class CuttingFrame(ttk.Frame):
         result_pane.columnconfigure(0, weight=1)
         result_pane.rowconfigure(1, weight=1)
         preview_pane.columnconfigure(0, weight=1)
-        preview_pane.rowconfigure(1, weight=1)
+        preview_pane.rowconfigure(0, weight=1)
         operator_pane.columnconfigure(0, weight=1)
-        operator_pane.rowconfigure(1, weight=1)
+        operator_pane.rowconfigure(0, weight=1)
         right_split.add(result_pane, weight=1)
         right_split.add(preview_pane, weight=2)
         right_split.add(operator_pane, weight=2)
@@ -1787,17 +1878,18 @@ class CuttingFrame(ttk.Frame):
         top = ttk.Frame(result_pane, style="Cut.Panel.TFrame")
         top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
 
-        ttk.Label(top, text="Wynik + podgląd sztang", style="Cut.Subtitle.TLabel").pack(side="left", padx=10, pady=8)
+        ttk.Label(top, text="Wynik", style="Cut.Subtitle.TLabel").pack(side="left", padx=10, pady=8)
 
         ttk.Button(top, text="OBLICZ", command=self._calculate, style="Cut.Red.TButton").pack(side="right", padx=(6, 8))
         ttk.Button(
             top,
-            text="KARTA OPERATORA",
+            text="Operator",
             command=self._open_operator_checklist_window,
             style="Cut.Red.TButton",
         ).pack(side="right", padx=(6, 6))
         ttk.Button(top, text="Zapisz wynik", command=self._save_last_result, style="Cut.TButton").pack(side="right")
 
+        ttk.Button(top, text="Suma", command=self._open_result_summary, style="Cut.TButton").pack(side="right")
         self._toolbar_flows.append(_wrap_toolbar(top))
 
         self.tree_result = ttk.Treeview(
@@ -1877,7 +1969,19 @@ class CuttingFrame(ttk.Frame):
             wrap="word",
             font=("Consolas", 10),
         )
-        self.txt_summary.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        self.txt_summary.grid(row=3, column=0, sticky="ew", pady=(4, 0))
+        summary_scroll = ttk.Scrollbar(result_pane, orient="vertical", command=self.txt_summary.yview)
+        summary_scroll.grid(row=3, column=1, sticky="ns", pady=(4, 0))
+        self.txt_summary.configure(yscrollcommand=summary_scroll.set)
+        def fit_summary(event):
+            if event.height < 210:
+                self.txt_summary.grid_remove()
+                summary_scroll.grid_remove()
+            else:
+                self.txt_summary.grid()
+                summary_scroll.grid()
+        result_pane.bind("<Configure>", fit_summary, add="+")
+
 
 
         operator_box = ttk.Frame(operator_pane, style="Cut.Panel.TFrame")
@@ -1887,12 +1991,12 @@ class CuttingFrame(ttk.Frame):
 
         operator_header = ttk.Frame(operator_box, style="Cut.Panel.TFrame")
         operator_header.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 0))
-        ttk.Label(operator_header, text="KARTA OPERATORA / MAPA CIĘCIA", style="Cut.Subtitle.TLabel").pack(side="left")
+        ttk.Label(operator_header, text="Karta operatora", style="Cut.Subtitle.TLabel").pack(side="left")
         for label, command, style in (
-            ("Duże okno", self._open_operator_checklist_window, "Cut.Red.TButton"),
-            ("Eksport karty CSV", self._export_operator_card_csv, "Cut.TButton"),
-            ("Eksport karty HTML", self._export_operator_card_html, "Cut.TButton"),
-            ("Podgląd na Android / Pi", self._export_nc_preview, "Cut.TButton"),
+            ("Otwórz", self._open_operator_checklist_window, "Cut.Red.TButton"),
+            ("CSV", self._export_operator_card_csv, "Cut.TButton"),
+            ("HTML", self._export_operator_card_html, "Cut.TButton"),
+            ("Android / Pi", self._export_nc_preview, "Cut.TButton"),
         ):
             ttk.Button(operator_header, text=label, command=command, style=style).pack(side="left")
         self._toolbar_flows.append(_wrap_toolbar(operator_header))
@@ -1922,6 +2026,10 @@ class CuttingFrame(ttk.Frame):
         card_scroll_y.grid(row=0, column=1, sticky="ns")
         card_scroll_x.grid(row=1, column=0, sticky="ew")
 
+    def _open_result_summary(self):
+        messagebox.showinfo("Podsumowanie rozkroju", self.txt_summary.get("1.0", "end").strip()
+                            or "Najpierw kliknij OBLICZ.", parent=self)
+
     def _on_window_resize(self, _event=None) -> None:
         """Opóźnione przerysowanie preview po zmianie rozmiaru okna."""
         if self._resize_after_id:
@@ -1948,7 +2056,7 @@ class CuttingFrame(ttk.Frame):
             columns=CALC_COLUMNS,
             show="headings",
             selectmode="browse",
-            height=6,
+            height=3,
             style="Cut.Treeview",
         )
         self.tree_calculations.grid(row=1, column=0, sticky="nsew")
@@ -2305,6 +2413,8 @@ class CuttingFrame(ttk.Frame):
                 "Dodaj sztangę przyciskiem na dole.",
             )
             return
+        if not self._check_long_stock(stock, items):
+            return
 
         try:
             saw_kerf = float(self.var_kerf.get().replace(",", "."))
@@ -2446,13 +2556,14 @@ class CuttingFrame(ttk.Frame):
         width = max(60, canvas.winfo_width())
         left, right = 12, 12
         usable_w = width - left - right
-        row_h = 83
+        font = self._map_font
+        line_height = font.metrics("linespace")
+        row_h = max(83, 3 * line_height + 22)
         needed_height = 10 + max(1, len(bars)) * row_h
         canvas.configure(scrollregion=(0, 0, width, needed_height))
         if not bars:
             canvas.create_text(12, 14, text="Brak wyniku. Kliknij OBLICZ.", anchor="nw", fill=MUTED)
             return
-        font = self._map_font
         kerf = max(0.0, float(data.get("saw_kerf_mm", 0) or 0))
 
         def signed_angle(angle):
@@ -2473,7 +2584,8 @@ class CuttingFrame(ttk.Frame):
                 continue
             y = 11 + (idx - 1) * row_h
             x0, x1 = left, width - right
-            bar_y0, bar_y1 = y + 23, y + 49
+            bar_y0 = y + max(23, line_height + 5)
+            bar_y1 = bar_y0 + max(26, line_height + 3)
             material = str(bar.get("material_id", ""))
             title = f"Sztanga {idx} · {material} · {bar_len:g} mm"
             usage = float(bar.get("used_mm", 0) or 0) / bar_len * 100
@@ -2512,7 +2624,7 @@ class CuttingFrame(ttk.Frame):
                     canvas.create_text(center, (bar_y0 + bar_y1) / 2, text=length_txt, fill=TEXT,
                                        font=font, tags=(tag, "map_length"))
                 if font.measure(angles) + 10 <= span:
-                    canvas.create_text(center, bar_y1 + 13, text=angles, fill="#FFD4D7",
+                    canvas.create_text(center, bar_y1 + max(13, line_height // 2 + 5), text=angles, fill="#FFD4D7",
                                        font=font, tags=(tag, "map_angle"))
                 datum = normalize_length_datum(cut.get("length_datum"))
                 description = f"Sztanga {idx} · detal {part_no} · {length_txt} · L {angle_left} · P {angle_right}"
@@ -2745,8 +2857,12 @@ class CuttingFrame(ttk.Frame):
         if dialog.result:
             self._insert_cut_row(**dialog.result)
 
-    def _add_stock_bar_dialog(self) -> None:
-        dialog = _StockBarDialog(self)
+    def _add_stock_bar_dialog(self, material_id=None) -> None:
+        material_id = material_id or self._selected_material_id()
+        row = self._get_material_row(material_id) or {}
+        dialog = _StockBarDialog(self, material_id=material_id,
+                                 name=row.get("nazwa", ""),
+                                 length_mm=row.get("domyslna_dlugosc_mm") or self._settings.get("default_bar_length_mm") or 6000)
         self.wait_window(dialog.win)
         if not dialog.result:
             return
@@ -2757,6 +2873,7 @@ class CuttingFrame(ttk.Frame):
             return
         self._refresh_stock_info()
         self._refresh_materials()
+        self._refresh_stock_table_if_exists()
 
     def _accept_last_result(self) -> None:
         if not self._last_result_dict:
@@ -3769,7 +3886,7 @@ class _CutRowDialog:
 
 
 class _StockBarDialog:
-    def __init__(self, parent):
+    def __init__(self, parent, *, material_id="", name="", length_mm=6000):
         self.result = None
         self.win = tk.Toplevel(parent)
         self.win.title("Dodaj sztangę")
@@ -3777,25 +3894,36 @@ class _StockBarDialog:
         self.win.grab_set()
         _apply_cutting_theme(self.win)
 
-        self.v_material = tk.StringVar(value="profil_40x40x2")
-        self.v_name = tk.StringVar(value="Profil 40x40x2")
-        self.v_length = tk.StringVar(value="6000mm")
+        self.v_material = tk.StringVar(value=str(material_id or ""))
+        self.v_name = tk.StringVar(value=str(name or ""))
+        self.v_length = tk.StringVar(value=f"{float(length_mm):g}")
         self.v_qty = tk.StringVar(value="1")
         self.v_location = tk.StringVar(value="")
 
         fields = [
             ("Materiał ID", self.v_material),
             ("Nazwa", self.v_name),
-            ("Długość sztangi [mm/cm/m]", self.v_length),
-            ("Ilość", self.v_qty),
+            ("Długość jednej sztangi [mm]", self.v_length),
+            ("Liczba sztang", self.v_qty),
             ("Lokalizacja", self.v_location),
         ]
         for row, (label, var) in enumerate(fields):
             ttk.Label(self.win, text=label, style="Cut.TLabel").grid(row=row, column=0, padx=10, pady=6, sticky="w")
             ttk.Entry(self.win, textvariable=var, width=32, style="Cut.TEntry").grid(row=row, column=1, padx=10, pady=6, sticky="ew")
 
+        total = tk.StringVar(value="")
+        def refresh_total(*_args):
+            try:
+                length, qty = parse_length_to_mm(self.v_length.get()), int(self.v_qty.get())
+                total.set(f"Łączny stan: {qty} × {length:g} mm = {qty * length / 1000:g} mb" if length > 0 and qty > 0 else "")
+            except ValueError:
+                total.set("")
+        self.v_length.trace_add("write", refresh_total)
+        self.v_qty.trace_add("write", refresh_total)
+        refresh_total()
+        ttk.Label(self.win, textvariable=total, style="Cut.Muted.TLabel").grid(row=len(fields), column=0, columnspan=2, padx=10)
         btns = ttk.Frame(self.win, style="Cut.TFrame")
-        btns.grid(row=len(fields), column=0, columnspan=2, pady=(10, 10))
+        btns.grid(row=len(fields) + 1, column=0, columnspan=2, pady=(10, 10))
         ttk.Button(btns, text="OK", command=self._ok, style="Cut.Red.TButton").pack(side="left", padx=5)
         ttk.Button(btns, text="Anuluj", command=self.win.destroy, style="Cut.TButton").pack(side="left", padx=5)
 
