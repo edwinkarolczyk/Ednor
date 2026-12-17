@@ -68,6 +68,26 @@ def main():
             root.update()
             x0, _, x1, _ = dc.coords("angle_left")
             assert x1 < x0
+            dialog.v_angle_l.set("-50")
+            dialog.v_angle_r.set("-60")
+            dialog.v_length.set("1500")
+            for label, top, bottom, axis in (
+                ("Po krótkiej stronie", True, False, False),
+                ("Po długiej stronie", False, True, False),
+                ("W osi profilu", False, False, True),
+                ("Nie określono", False, False, False),
+            ):
+                dialog.v_length_datum.set(label)
+                root.update()
+                assert tuple(bool(dc.find_withtag(t)) for t in
+                             ("dimension_top", "dimension_bottom", "dimension_axis")) == (top, bottom, axis)
+                if top or bottom or axis:
+                    assert "1500 mm" in dc.itemcget("dimension_label", "text")
+            dialog.v_length_datum.set("Po krótkiej stronie")
+            dialog.v_angle_r.set("-40")
+            assert not dc.find_withtag("dimension_top") and dc.find_withtag("dimension_bottom")
+            dialog.v_angle_r.set("-50")
+            assert dc.find_withtag("dimension_top") and dc.find_withtag("dimension_bottom")
             dialog.win.destroy()
             root.geometry("1440x900")
             root.update()

@@ -428,8 +428,8 @@ def _wrap_toolbar(frame):
     return flow
 
 
-def _draw_part_angles(canvas, left=None, right=None, length=""):
-    """Draw orientation from the operator's usual left/right view, not a CNC path."""
+def _draw_part_angles(canvas, left=None, right=None, length="", length_datum=""):
+    """Draw the cut ends and the selected dimension reference; never a CNC path."""
     canvas.delete("all")
     width, height = canvas.winfo_width(), canvas.winfo_height()
     if width < 30 or height < 30:
@@ -447,20 +447,51 @@ def _draw_part_angles(canvas, left=None, right=None, length=""):
 
     span = min(width * .32, 235)
     center = width / 2
-    y0, y1 = 23, height - 23
+    y0, y1 = 27, height - 33
     half_h = (y1 - y0) / 2
-    dx = lambda angle: max(-span * .6, min(span * .6, half_h * tan(radians(angle))))
+    raw_l, raw_r = (half_h * tan(radians(angle)) for angle in (l, r))
+    factor = min(1.0, span * .6 / max(1.0, abs(raw_l), abs(raw_r)))
+    dl, dr = raw_l * factor, raw_r * factor
     xl, xr = center - span, center + span
-    dl, dr = dx(l), dx(r)
-    canvas.create_polygon(xl + dl, y0, xr + dr, y0, xr - dr, y1, xl - dl, y1,
+    top = (xl + dl, y0, xr + dr, y0)
+    bottom = (xl - dl, y1, xr - dr, y1)
+    canvas.create_polygon(top[0], y0, top[2], y0, bottom[2], y1, bottom[0], y1,
                           fill="#252A36", outline=MUTED, tags="part_diagram")
-    canvas.create_line(xl - dl, y1, xl + dl, y0, fill=RED_HOT, width=3, tags="angle_left")
-    canvas.create_line(xr - dr, y1, xr + dr, y0, fill=RED_HOT, width=3, tags="angle_right")
+    canvas.create_line(bottom[0], y1, top[0], y0, fill=RED_HOT, width=3, tags="angle_left")
+    canvas.create_line(bottom[2], y1, top[2], y0, fill=RED_HOT, width=3, tags="angle_right")
     label = lambda angle: "0°" if angle == 0 else f"{angle:+g}°"
     canvas.create_text(xl, 10, text=f"L: {label(l)}", fill=TEXT)
     canvas.create_text(xr, 10, text=f"P: {label(r)}", fill=TEXT)
-    canvas.create_text(center, (y0 + y1) / 2, text=length, fill=TEXT)
-    canvas.create_text(center, height - 10, text="Schemat detalu · bez skali", fill=MUTED)
+
+    code = normalize_length_datum(length_datum)
+    def mark(line, tag):
+        canvas.create_line(*line, fill=YELLOW, width=3, tags=("dimension_ref", tag))
+
+    if code == "centerline":
+        mid_y = (y0 + y1) / 2
+        canvas.create_line(xl, mid_y, xr, mid_y, fill=YELLOW, width=2, dash=(5, 3),
+                           tags=("dimension_ref", "dimension_axis"))
+        canvas.create_text(center, y1 + 11, text=f"{length} · w osi", fill=YELLOW, tags="dimension_label")
+    elif code in {"long_edge", "short_edge"}:
+        if l == r:
+            mark(top, "dimension_top")
+            mark(bottom, "dimension_bottom")
+            canvas.create_text(center, (y0 + y1) / 2,
+                               text=f"{length} · obie krawędzie równe", fill=YELLOW, tags="dimension_label")
+        else:
+            # At the top x increases with tan(angle); compare the real ordering,
+            # independent of window width or displayed length.
+            short_on_top = r < l
+            on_top = short_on_top == (code == "short_edge")
+            line, tag = (top, "dimension_top") if on_top else (bottom, "dimension_bottom")
+            mark(line, tag)
+            name = "krótsza" if code == "short_edge" else "dłuższa"
+            y = y0 - 10 if on_top else y1 + 10
+            canvas.create_text((line[0] + line[2]) / 2, y, text=f"{length} · {name}",
+                               fill=YELLOW, tags="dimension_label")
+    else:
+        canvas.create_text(center, (y0 + y1) / 2, text=length, fill=TEXT)
+    canvas.create_text(center, height - 8, text="Schemat detalu · bez skali", fill=MUTED)
 
 
 def _make_tab_grid(tab: tk.Misc) -> None:
@@ -1684,7 +1715,7 @@ class CuttingFrame(ttk.Frame):
         scroll_x = ttk.Scrollbar(parent, orient="horizontal", command=self.tree_cuts.xview)
         scroll_x.grid(row=3, column=0, sticky="ew")
         self.tree_cuts.configure(xscrollcommand=scroll_x.set)
-        self.part_angle_canvas = tk.Canvas(parent, height=74, width=1, bg=PANEL_BG, highlightthickness=0)
+        self.part_angle_canvas = tk.Canvas(parent, height=96, width=1, bg=PANEL_BG, highlightthickness=0)
         self.part_angle_canvas.grid(row=4, column=0, sticky="ew", pady=(5, 0))
         self.part_angle_canvas.bind("<Configure>", self._refresh_part_angles)
         self.tree_cuts.bind("<<TreeviewSelect>>", self._refresh_part_angles, add="+")
@@ -1694,7 +1725,8 @@ class CuttingFrame(ttk.Frame):
         picked = self.tree_cuts.selection()
         values = self.tree_cuts.item(picked[0], "values") if picked else ()
         if len(values) >= 4:
-            _draw_part_angles(self.part_angle_canvas, values[2], values[3], values[1])
+            _draw_part_angles(self.part_angle_canvas, values[2], values[3], values[1],
+                              values[6] if len(values) > 6 else "")
         else:
             _draw_part_angles(self.part_angle_canvas)
 
@@ -3594,7 +3626,7 @@ class _CutRowDialog:
         self.win.transient(parent.winfo_toplevel())
         self.win.grab_set()
         _apply_cutting_theme(self.win)
-        _setup_dialog_window(self.win, "620x510", (560, 480))
+        _setup_dialog_window(self.win, "620x535", (560, 500))
 
         self.parent = parent
         last_len = float(getattr(parent, "_last_cut_length_mm", DEFAULT_CUT_LENGTH_MM) or DEFAULT_CUT_LENGTH_MM)
@@ -3666,15 +3698,20 @@ class _CutRowDialog:
         ttk.Combobox(self.win, textvariable=self.v_length_datum, values=tuple(LENGTH_DATUM_LABELS.values()),
                      state="readonly").grid(row=datum_row, column=1, padx=10, pady=6, sticky="ew")
 
-        angle_preview = tk.Canvas(self.win, height=74, width=1, bg=PANEL_BG, highlightthickness=0)
+        angle_preview = tk.Canvas(self.win, height=96, width=1, bg=PANEL_BG, highlightthickness=0)
         angle_preview.grid(row=datum_row + 1, column=0, columnspan=2, padx=10, sticky="ew")
 
         def refresh_angle_preview(*_args):
+            try:
+                length = parse_length_to_mm(self.v_length.get().strip() or str(last_len))
+                display_length = f"{length:g} mm" if isfinite(length) and length > 0 else "—"
+            except ValueError:
+                display_length = "—"
             _draw_part_angles(angle_preview, self.v_angle_l.get().strip() or last_ang_l,
                               self.v_angle_r.get().strip() or last_ang_r,
-                              f"{self.v_length.get().strip() or last_len} mm")
+                              display_length, self.v_length_datum.get())
         angle_preview.bind("<Configure>", refresh_angle_preview)
-        for variable in (self.v_angle_l, self.v_angle_r, self.v_length):
+        for variable in (self.v_angle_l, self.v_angle_r, self.v_length, self.v_length_datum):
             variable.trace_add("write", refresh_angle_preview)
 
         btns = ttk.Frame(self.win, style="Cut.TFrame")
