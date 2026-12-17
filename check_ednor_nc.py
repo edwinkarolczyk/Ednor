@@ -6,6 +6,7 @@ from unittest.mock import patch
 from core import cutting_storage as storage
 from core.cutting_nc_preview import classify_boundary, render_nc_preview
 from core.cutting_models import CutItem, StockBar
+from core.cutting_machine_profiles import MACHINE_SETTING, get_machine_profile, machine_angle_issues
 from core.cutting_optimizer import optimize_cutting
 from gui_cutting import CuttingFrame
 
@@ -98,6 +99,64 @@ class NcPreviewTests(unittest.TestCase):
         self.assertEqual(rendered.count("Baza długości: Po długiej stronie"), 2)
         self.assertIn("Baza długości: Po krótkiej stronie", rendered)
         self.assertIn("Skos: nie określono bazy długości.", rendered)
+
+    def test_asymmetric_limits_and_rotary_not_interchangeable(self):
+        for code, within, outside in (
+            ("saw_0_60", [0, 60], [-1, -60]),
+            ("saw_m60_0", [-60, 0], [1, 60]),
+            ("saw_m45_60", [-45, 60], [-45.01, -60]),
+            ("saw_m60_45", [-60, 45], [45.01, 60]),
+        ):
+            with self.subTest(machine=code):
+                profile = get_machine_profile(code)
+                self.assertEqual([profile.angle_status(n) for n in within], ["in_range"]*2)
+                self.assertEqual([profile.angle_status(n) for n in outside], ["outside"]*2)
+        for code in ("laser_rotary", "plasma_rotary"):
+            profile = get_machine_profile(code)
+            self.assertEqual(profile.rotation_deg, 360)
+            self.assertEqual(profile.angle_status(60), "not_checked")
+        self.assertEqual(get_machine_profile("unknown").angle_status(45), "not_checked")
+
+    def test_machine_selection_drives_operator_export(self):
+        cuts = [
+            {"length_mm": 800, "angle_left": 0, "angle_right": -60},
+            {"length_mm": 750, "angle_left": -60, "angle_right": 45},
+        ]
+        data = {"job_id": "Test", "bars_used": [{"material_id": "P", "bar_length_mm": 6000, "cuts": cuts}]}
+
+        class Frame:
+            _last_result_dict = data
+            _settings = {}
+            def _display_material(self, _material):
+                return "Profil"
+            def _render_summary(self, result):
+                self.rendered = result
+            def _refresh_machine_note(self):
+                pass
+
+        frame = Frame()
+        frame.var_machine_name = type("Selected", (), {"get": lambda self: "Piła −45°…+60°"})()
+        with patch("gui_cutting.update_cutting_setting") as save:
+            CuttingFrame._save_machine_plugin(frame)
+            save.assert_called_once_with(MACHINE_SETTING, "saw_m45_60")
+        self.assertIs(frame.rendered, data)
+        self.assertEqual(list(machine_angle_issues(get_machine_profile("saw_m45_60"), data)),
+                         [(1, 1, "prawy", -60, "outside"), (1, 2, "lewy", -60, "outside")])
+        self.assertEqual(list(machine_angle_issues(get_machine_profile("saw_m60_45"), data)), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "android.html")
+            with patch("gui_cutting.filedialog.asksaveasfilename", return_value=out), \
+                 patch("gui_cutting.messagebox.showinfo"):
+                CuttingFrame._export_nc_preview(frame)
+            html = out.read_text(encoding="utf-8")
+        self.assertIn("Piła −45°…+60°", html)
+        self.assertEqual(html.count("Poza zakresem wybranej piły"), 2)
+        self.assertNotIn("Możliwe wspólne cięcie", html)
+        rotary = render_nc_preview("Test", [("Profil", "stock", 6000, cuts)], machine_code="plasma_rotary")
+        self.assertIn("Plazma CNC · obrotnica 360°", rotary)
+        self.assertIn("nie wylicza ścieżki palnika", rotary)
+        self.assertNotIn("Poza zakresem wybranej piły", rotary)
+        self.assertNotIn("Możliwe wspólne cięcie", rotary)
 
     def test_empty_result_is_not_exported(self):
         with self.assertRaises(ValueError):

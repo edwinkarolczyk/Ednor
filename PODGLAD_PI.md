@@ -22,6 +22,20 @@ Zastąp `ADRES_IP_PI` lokalnym adresem Pi. Na telefonie w tej samej sieci otwór
 i nie udostępniaj katalogu z magazynem Ednora. Zatrzymanie serwera: Ctrl+C.
 Plik jest jedynie kopią podglądu; po ponownym eksporcie podmień go na Pi.
 
+## Wtyczki: wybór maszyny
+
+W zakładce **Wtyczki** wybierz profil. Wybór zapisuje się lokalnie i trafia
+do kolejnych eksportów HTML. Można go zmienić bez przeliczania zapisanych kalkulacji.
+
+- **Piła:** 0°…+60°, −60°…0°, −45°…+60° lub −60°…+45°. Podsumowanie i plik
+  HTML wskazują końce detali poza wybranym zakresem. Porównanie stosuje znak
+  podany na rysunku; nie obraca profilu ani nie przelicza kątów dla sterownika.
+- **Laser CNC / plazma CNC:** osobne profile obrotnicy 360°. Kąt obrotu profilu
+  nie oznacza skosu głowicy. To tryb podglądu detali, bez sprawdzania wykonalności
+  skosów, bez ścieżki palnika i bez komend CNC.
+- **Bez wyboru maszyny:** stare kalkulacje i zwykły podgląd działają bez ograniczeń
+  konkretnej maszyny. Zmiana profilu nie zmienia magazynu ani optymalizacji.
+
 ## Co pokazuje i czego nie robi
 
 - Zachowuje kolejność i wymiary detali. Rozróżnia zgodny kierunek dwóch skosów

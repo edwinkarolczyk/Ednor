@@ -12,6 +12,9 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Dict, List, Optional
 
 from core.cutting_models import CutItem
+from core.cutting_machine_profiles import (
+    MACHINE_PROFILES, MACHINE_SETTING, get_machine_profile, machine_angle_issues,
+)
 from core.cutting_nc_preview import render_nc_preview
 from core.cutting_optimizer import optimize_cutting
 from core.cutting_reports import generate_cutting_report_html
@@ -501,7 +504,9 @@ class CuttingFrame(ttk.Frame):
         tab_needs = ttk.Frame(self.tabs, padding=(10, 10, 10, 10), style="Cut.TFrame")
         tab_settings = ttk.Frame(self.tabs, padding=(10, 10, 10, 10), style="Cut.TFrame")
 
-        for tab in (tab_start, tab_cutting, tab_materials, tab_stock, tab_transports, tab_needs, tab_settings):
+        tab_plugins = ttk.Frame(self.tabs, padding=(10, 10, 10, 10), style="Cut.TFrame")
+
+        for tab in (tab_start, tab_cutting, tab_materials, tab_stock, tab_transports, tab_needs, tab_settings, tab_plugins):
             _make_tab_grid(tab)
 
         self.tabs.add(tab_start, text="Start")
@@ -511,6 +516,7 @@ class CuttingFrame(ttk.Frame):
         self.tabs.add(tab_transports, text="Transporty")
         self.tabs.add(tab_needs, text="Zapotrzebowanie")
         self.tabs.add(tab_settings, text="Ustawienia")
+        self.tabs.add(tab_plugins, text="Wtyczki")
 
         self._build_start_tab(tab_start)
 
@@ -546,6 +552,7 @@ class CuttingFrame(ttk.Frame):
         self._build_transports_tab(tab_transports)
         self._build_needs_tab(tab_needs)
         self._build_settings_tab(tab_settings)
+        self._build_plugins_tab(tab_plugins)
         self._build_footer()
 
     def _select_tab_by_text(self, text: str) -> None:
@@ -959,6 +966,38 @@ class CuttingFrame(ttk.Frame):
                     ),
                 )
             break
+
+    def _build_plugins_tab(self, parent) -> None:
+        box = ttk.Frame(parent, padding=(12, 12), style="Cut.Panel.TFrame")
+        box.grid(row=0, column=0, sticky="new")
+        ttk.Label(box, text="Maszyna do rozkroju", style="Cut.Subtitle.TLabel").pack(anchor="w")
+        self.var_machine_name = tk.StringVar(value=get_machine_profile(self._settings.get(MACHINE_SETTING)).label)
+        selector = ttk.Combobox(box, textvariable=self.var_machine_name, width=35, state="readonly",
+                                values=tuple(profile.label for profile in MACHINE_PROFILES.values()))
+        selector.pack(anchor="w", pady=8)
+        selector.bind("<<ComboboxSelected>>", self._save_machine_plugin)
+        self.var_machine_note = tk.StringVar()
+        ttk.Label(box, textvariable=self.var_machine_note, style="Cut.Muted.TLabel",
+                  wraplength=560, justify="left").pack(anchor="w")
+        self._refresh_machine_note()
+
+    def _save_machine_plugin(self, _event=None) -> None:
+        label = self.var_machine_name.get()
+        code = next((key for key, profile in MACHINE_PROFILES.items() if profile.label == label), "")
+        try:
+            update_cutting_setting(MACHINE_SETTING, code)
+        except OSError as exc:
+            self.var_machine_name.set(get_machine_profile(self._settings.get(MACHINE_SETTING)).label)
+            messagebox.showerror("Wtyczki", f"Nie udało się zapisać wyboru maszyny: {exc}")
+            return
+        self._settings[MACHINE_SETTING] = code
+        self._refresh_machine_note()
+        if self._last_result_dict:
+            self._render_summary(self._last_result_dict)
+
+    def _refresh_machine_note(self) -> None:
+        profile = get_machine_profile(self._settings.get(MACHINE_SETTING))
+        self.var_machine_note.set(profile.note + "\nWybrany profil zapisuje się automatycznie.")
 
     def _build_settings_tab(self, parent) -> None:
         top = ttk.Frame(parent, style="Cut.Panel.TFrame")
@@ -1412,6 +1451,7 @@ class CuttingFrame(ttk.Frame):
             html = render_nc_preview(
                 result.get("job_id") or self.var_job.get(), groups,
                 missing_count=len(result.get("missing") or []),
+                machine_code=getattr(self, "_settings", {}).get(MACHINE_SETTING),
             )
         except ValueError as exc:
             messagebox.showwarning("Podgląd Android / Pi", str(exc))
@@ -2160,6 +2200,19 @@ class CuttingFrame(ttk.Frame):
             f"Odpad:                {format_mm(float(summary.get('total_waste_mm', 0) or 0))}",
             f"Wykorzystanie:        {summary.get('usage_percent', 0)}%",
         ]
+        profile = get_machine_profile(self._settings.get(MACHINE_SETTING))
+        if profile.saw_limits or profile.rotary:
+            lines.insert(2, f"Podgląd maszyny: {profile.label}")
+        if profile.rotary:
+            lines.insert(3, "Obrotnica: podgląd detali, bez sprawdzania skosów i generowania ścieżki.")
+        elif profile.saw_limits:
+            issues = list(machine_angle_issues(profile, data))
+            lines.insert(3, f"Kontrola kątów: {len(issues)} ostrzeżeń. To nie jest zatwierdzenie wykonalności.")
+            for bar_no, part_no, side, angle, status in issues[:8]:
+                problem = f"{angle}° poza zakresem" if status == "outside" else "nieprawidłowy kąt"
+                lines.append(f"Sztanga {bar_no} · detal {part_no} · {side}: {problem}.")
+            if len(issues) > 8:
+                lines.append("Pełna lista ostrzeżeń w podglądzie Android / Pi.")
         if missing:
             lines.append("")
             lines.append("BRAKI")

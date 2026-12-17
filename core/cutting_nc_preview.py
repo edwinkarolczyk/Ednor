@@ -5,6 +5,7 @@ from html import escape
 from math import isfinite
 
 from core.cutting_units import length_datum_label, normalize_length_datum
+from core.cutting_machine_profiles import get_machine_profile
 
 SEAM_SIDES = ("Bez oznaczenia", "Góra", "Dół", "Lewa ścianka", "Prawa ścianka")
 
@@ -41,7 +42,8 @@ def _mm(value):
     return f"{n:g} mm" if n is not None and n > 0 else "Nieznana"
 
 
-def render_nc_preview(job, groups, *, missing_count=0):
+def render_nc_preview(job, groups, *, missing_count=0, machine_code=None):
+    profile = get_machine_profile(machine_code)
     e = lambda value: escape(str(value or ""))
     bars = []
     for bar_no, (material, source, stock_mm, cuts) in enumerate(groups, 1):
@@ -54,18 +56,27 @@ def render_nc_preview(job, groups, *, missing_count=0):
             has_skos = any(_number(angle) not in (None, 0) for angle in (left, right))
             basis = (f'<p class="datum">Baza długości: {length_datum_label(datum)}</p>' if datum else
                      '<p class="datum invalid">Skos: nie określono bazy długości.</p>' if has_skos else "")
-            if previous is not None:
+            def angle_cell(value):
+                status = profile.angle_status(value)
+                warning = '<small class="invalid">Poza zakresem wybranej piły</small>' if status == "outside" else ""
+                return f'<dd>{_angle(value)}{warning}</dd>'
+
+            if previous is not None and not profile.rotary:
                 kind = classify_boundary(previous.get("angle_right"), left)
+                if kind != "invalid" and "outside" in (profile.angle_status(previous.get("angle_right")), profile.angle_status(left)):
+                    kind = "outside"
                 boundary = {
                     "candidate": "Możliwe wspólne cięcie: zgodna linia ukosu. Sprawdź ułożenie szwu i rzaz.",
                     "separate": "Osobne cięcia: końce mają różne linie ukosu.",
                     "invalid": "Sprawdź dane: nieprawidłowy lub brakujący kąt.",
+                    "outside": "Nie oceniono wspólnego cięcia: przynajmniej jeden kąt wykracza poza zakres piły.",
                 }[kind]
-                pieces.append(f'<li class="boundary {kind}">{boundary}</li>')
+                css = "invalid" if kind == "outside" else kind
+                pieces.append(f'<li class="boundary {css}">{boundary}</li>')
             pieces.append(f'<li><article><h3>{part_no}. {label}</h3>'
                           f'<strong>{_mm(cut.get("length_mm"))}</strong>{basis}<dl>'
-                          f'<div><dt>Lewy koniec</dt><dd>{_angle(left)}</dd></div>'
-                          f'<div><dt>Prawy koniec</dt><dd>{_angle(right)}</dd></div>'
+                          f'<div><dt>Lewy koniec</dt>{angle_cell(left)}</div>'
+                          f'<div><dt>Prawy koniec</dt>{angle_cell(right)}</div>'
                           '</dl></article></li>')
             previous = cut
         if not pieces:
@@ -95,7 +106,7 @@ def render_nc_preview(job, groups, *, missing_count=0):
         'section{background:#1b222e;margin:1rem 0}aside{background:#3a2a12;color:#ffe1a3}'
         'ol{list-style:none;padding:0;margin:.9rem 0 0}li{margin:.4rem 0}article{background:#252f3e}'
         'article strong{font-size:1.75rem}dl{display:grid;grid-template-columns:repeat(2,1fr);margin:.5rem 0 0;gap:.45rem}'
-        'dd{margin:0;font-size:1.25rem;font-weight:bold}.boundary{padding:.15rem .65rem;font-size:.925rem}'
+        'dd{margin:0;font-size:1.25rem;font-weight:bold}dd small{display:block;font-size:.8rem;margin-top:.25rem}.boundary{padding:.15rem .65rem;font-size:.925rem}'
         '.missing{background:#562629;color:#ffe1e1;padding:.8rem;border-radius:8px}.candidate{color:#a1efc2}.separate{color:#ffd689}.invalid{color:#ffb4b4}'
         '.seam{display:flex;align-items:center;gap:.5rem;margin:.25rem 0}'
         'select{min-height:44px;font:inherit;max-width:78%;border-radius:8px;padding:.25rem}'
@@ -107,7 +118,7 @@ def render_nc_preview(job, groups, *, missing_count=0):
         f'<h1>Podgląd rozkroju</h1><p>{e(job) or "Zlecenie bez nazwy"}</p></header>'
         '<aside><strong>Podgląd, nie program maszyny</strong><br>'
         'Znaki + i − pokazują przeciwne ukosy detalu, a nie nastawę silnika. '
-        'Piła 0–60° może wykonać tylko jeden kierunek bez obrotu; sprawdź, który odpowiada ustawieniu sztangi. '
+        f'<p><strong>{e(profile.label)}</strong><br>{e(profile.note)}</p>'
         'Długości pochodzą z kalkulacji, nie są pozycjami wózka. Oznaczenia szwu są tymczasowe na tym ekranie.'
         '</aside>' + missing + "".join(bars) + '</body></html>'
     )
